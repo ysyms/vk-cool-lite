@@ -6,6 +6,14 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+static WAKE_EVENT_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut c_void,
+    b_inherit_handle: i32,
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TelemetrySnapshot {
@@ -51,7 +59,50 @@ extern "system" {
     fn UnmapViewOfFile(lp_base_address: *const u8) -> i32;
     fn CloseHandle(h_object: *mut c_void) -> i32;
     fn CreateMutexW(lp_mutex_attributes: *mut c_void, b_initial_owner: i32, lp_name: *const u16) -> *mut c_void;
+    fn CreateEventW(
+        lp_event_attributes: *mut SecurityAttributes,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> *mut c_void;
+    fn OpenEventW(dw_desired_access: u32, b_inherit_handle: i32, lp_name: *const u16) -> *mut c_void;
+    fn SetEvent(h_event: *mut c_void) -> i32;
+    fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+    fn GetCurrentThreadId() -> u32;
+    fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     fn GetLastError() -> u32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string_security_descriptor: *const u16,
+        string_sd_revision: u32,
+        security_descriptor: *mut *mut c_void,
+        security_descriptor_size: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+    fn GetForegroundWindow() -> *mut c_void;
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    fn IsIconic(hwnd: *mut c_void) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
+    fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        hwnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -71,12 +122,18 @@ pub fn is_elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-/// Ensure single instance across user session; retries briefly to allow clean admin relaunch handoff.
+const WAKE_EVENT_NAME: &str = "Local\\VKCoolLiteWakeEvent\0";
+
+/// Ensure single instance across user session.
+/// When another instance is already running, immediately signals its wake event so the existing
+/// window pops to the foreground (unless `--wait-handoff` is passed during UAC elevation restart).
 pub fn acquire_single_instance_mutex() -> bool {
     const ERROR_ALREADY_EXISTS: u32 = 183;
     let name: Vec<u16> = "Local\\VKCoolLiteSingleInstanceMutex\0".encode_utf16().collect();
+    let wait_handoff = std::env::args().any(|a| a == "--wait-handoff");
+    let max_attempts = if wait_handoff { 24 } else { 1 };
 
-    for attempt in 0..15 {
+    for attempt in 0..max_attempts {
         unsafe {
             let handle = CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr());
             if handle.is_null() {
@@ -84,10 +141,11 @@ pub fn acquire_single_instance_mutex() -> bool {
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(handle);
-                if attempt < 14 {
+                if attempt + 1 < max_attempts {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                     continue;
                 }
+                signal_existing_instance_wake();
                 return false;
             }
             SINGLE_INSTANCE_MUTEX.store(handle as isize, Ordering::SeqCst);
@@ -95,6 +153,140 @@ pub fn acquire_single_instance_mutex() -> bool {
         }
     }
     false
+}
+
+/// Signal the already-running instance to open and foreground its main window.
+pub fn signal_existing_instance_wake() {
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+        let ev = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if !ev.is_null() {
+            SetEvent(ev);
+            CloseHandle(ev);
+        }
+    }
+}
+
+/// Spawn a 0% CPU background listener waiting on a cross-integrity named event so clicking
+/// the desktop shortcut or exe immediately wakes and foregrounds this instance.
+pub fn spawn_wake_event_listener<F>(on_wake: F)
+where
+    F: Fn() + Send + 'static,
+{
+    const SDDL_REVISION_1: u32 = 1;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+    // Allow Everyone (WD) access + Low Mandatory Label (LW) so an unelevated click can wake an elevated instance
+    let sddl: Vec<u16> = "D:(A;;GA;;;WD)S:(ML;;NW;;;LW)\0".encode_utf16().collect();
+
+    let ev_raw = unsafe {
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        );
+        let handle = if ok != 0 && !sd.is_null() {
+            let mut sa = SecurityAttributes {
+                n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+                lp_security_descriptor: sd,
+                b_inherit_handle: 0,
+            };
+            let h = CreateEventW(&mut sa, 0, 0, name.as_ptr());
+            LocalFree(sd);
+            h
+        } else {
+            CreateEventW(std::ptr::null_mut(), 0, 0, name.as_ptr())
+        };
+        handle as isize
+    };
+
+    if ev_raw == 0 {
+        return;
+    }
+    WAKE_EVENT_HANDLE.store(ev_raw, Ordering::SeqCst);
+
+    std::thread::spawn(move || {
+        let h = ev_raw as *mut c_void;
+        loop {
+            let res = unsafe { WaitForSingleObject(h, INFINITE) };
+            if res != WAIT_OBJECT_0 {
+                break;
+            }
+            if WAKE_EVENT_HANDLE.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            on_wake();
+        }
+    });
+}
+
+/// Reliably bring a Windows HWND above all normal windows and give it foreground focus,
+/// working around Windows foreground-lock restrictions when invoked from tray or background wake.
+pub fn bring_hwnd_to_foreground(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const HWND_TOPMOST: isize = -1;
+    const HWND_NOTOPMOST: isize = -2;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+
+    let hwnd = hwnd_raw as *mut c_void;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, 1) != 0;
+
+        AllowSetForegroundWindow(ASFW_ANY);
+        // Brief TOPMOST -> NOTOPMOST reliably promotes Z-order even when Windows denies SetForegroundWindow
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+
+        if attached {
+            AttachThreadInput(fg_tid, cur_tid, 0);
+        }
+    }
 }
 
 /// Release the single-instance mutex so an elevated child instance can immediately start.
@@ -105,19 +297,27 @@ pub fn release_single_instance_mutex() {
             CloseHandle(raw as *mut c_void);
         }
     }
+    let ev = WAKE_EVENT_HANDLE.swap(0, Ordering::SeqCst);
+    if ev != 0 {
+        unsafe {
+            SetEvent(ev as *mut c_void);
+            CloseHandle(ev as *mut c_void);
+        }
+    }
 }
 
-/// Relaunch current executable with UAC elevation so Global\HWiNFO_SENS_SM2 can be read.
+/// Relaunch current executable with UAC elevation so Global\HWiNFO_SENS_SM2 / PawnIO can be read.
 pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Failed to get exe path: {e}"))?;
     let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+    let args_w: Vec<u16> = "--wait-handoff\0".encode_utf16().collect();
     let ret = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb_w.as_ptr(),
             exe_w.as_ptr(),
-            std::ptr::null(),
+            args_w.as_ptr(),
             std::ptr::null(),
             1, // SW_SHOWNORMAL
         )

@@ -13,8 +13,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use telemetry::{
-    acquire_single_instance_mutex, is_elevated, relaunch_as_admin, release_single_instance_mutex,
-    TelemetryCollector, TelemetrySnapshot,
+    acquire_single_instance_mutex, bring_hwnd_to_foreground, is_elevated, relaunch_as_admin,
+    release_single_instance_mutex, spawn_wake_event_listener, TelemetryCollector, TelemetrySnapshot,
 };
 use usb_display::{DeviceStatus, UsbDisplay};
 
@@ -292,21 +292,50 @@ fn webview_data_dir() -> PathBuf {
     PathBuf::from(base).join("VK-Cool-Lite").join(sub)
 }
 
+fn force_focus_window(win: &tauri::WebviewWindow) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    if let Ok(hwnd) = win.hwnd() {
+        bring_hwnd_to_foreground(hwnd.0 as isize);
+    }
+    let _ = win.set_focus();
+}
+
 fn open_or_focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_focus();
+        force_focus_window(&win);
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("VK-Cool Lite")
         .data_directory(webview_data_dir())
         .inner_size(960.0, 640.0)
         .min_inner_size(900.0, 600.0)
         .resizable(true)
-        .center()
-        .build();
+        .focused(true)
+        .visible(true)
+        .center();
+    if let Ok(win_icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+        builder = builder.icon(win_icon).unwrap_or_else(|_| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        });
+    }
+    if let Ok(win) = builder.build()
+    {
+        force_focus_window(&win);
+        // Re-assert foreground once WebView2 completes initial paint so it never drops behind other apps
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(140));
+            let app_inner = app_clone.clone();
+            let _ = app_clone.run_on_main_thread(move || {
+                if let Some(w) = app_inner.get_webview_window("main") {
+                    force_focus_window(&w);
+                }
+            });
+        });
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -331,7 +360,7 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "退出 VK-Cool Lite", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
 
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
                 .tooltip("VK-Cool Lite · 低功耗推屏引擎运行中")
@@ -352,17 +381,29 @@ pub fn run() {
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event
-                    {
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
                         open_or_focus_main_window(tray.app_handle());
                     }
+                    _ => {}
                 })
                 .build(app)?;
+
+            let wake_handle = app.handle().clone();
+            spawn_wake_event_listener(move || {
+                let h = wake_handle.clone();
+                let _ = wake_handle.run_on_main_thread(move || {
+                    open_or_focus_main_window(&h);
+                });
+            });
 
             open_or_focus_main_window(app.handle());
             Ok(())

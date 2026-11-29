@@ -32,7 +32,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -MultipleInstances IgnoreNew
+    -MultipleInstances Parallel
 
 Register-ScheduledTask `
     -TaskName $taskName `
@@ -44,15 +44,21 @@ Register-ScheduledTask `
     -Force | Out-Null
 
 # Create Desktop shortcut that triggers the task silently without UAC prompt or console flash
+# Write to ASCII temp path first then Move-Item (avoids WScript.Shell ANSI codepage failures on Chinese OneDrive Desktop paths)
+$tmpShortcut = Join-Path $env:TEMP "VK-Cool-Lite.lnk"
 $wsh = New-Object -ComObject WScript.Shell
-$lnk = $wsh.CreateShortcut($shortcutPath)
+$lnk = $wsh.CreateShortcut($tmpShortcut)
 $lnk.TargetPath = "$env:SystemRoot\System32\schtasks.exe"
 $lnk.Arguments = "/run /tn `"$taskName`""
 $lnk.WorkingDirectory = $installDir
 $lnk.IconLocation = "$destExe,0"
 $lnk.WindowStyle = 7  # Minimized (prevents console window flash)
-$lnk.Description = "启动 VK-Cool Lite（免 UAC 弹窗 · 直读 CPU 温度）"
+$lnk.Description = "VK-Cool Lite (Zero-GPU AIO LCD Controller)"
 $lnk.Save()
+Move-Item -Path $tmpShortcut -Destination $shortcutPath -Force
+
+# Refresh Windows Shell icon cache so updated icon renders immediately on Desktop
+Start-Process -FilePath "$env:SystemRoot\System32\ie4uinit.exe" -ArgumentList "-show" -NoNewWindow -ErrorAction SilentlyContinue
 
 Start-ScheduledTask -TaskName $taskName
 

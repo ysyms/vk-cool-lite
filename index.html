@@ -44,21 +44,29 @@
     .app {
       display: flex;
       flex-direction: column;
-      height: 100vh;
-      width: 100vw;
+      zoom: var(--ui-scale, 1);
+      height: calc(100vh / var(--ui-scale, 1));
+      width: calc(100vw / var(--ui-scale, 1));
     }
 
     /* Topbar */
     .topbar {
       height: 48px;
       padding: 0 20px;
-      background: rgba(255, 255, 255, 0.86);
+      background: rgba(255, 255, 255, 0.88);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
       flex-shrink: 0;
+    }
+    .topbar-inner {
+      width: 100%;
+      max-width: 1120px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
 
     .brand {
@@ -66,12 +74,18 @@
       align-items: center;
       gap: 9px;
     }
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 3px;
-      background: linear-gradient(135deg, #0ea5e9, #0284c7);
-      box-shadow: 0 2px 6px rgba(2, 132, 199, 0.35);
+    .brand-logo {
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-logo svg {
+      width: 22px;
+      height: 22px;
+      display: block;
     }
     .brand-name {
       font-weight: 700;
@@ -140,7 +154,7 @@
     .dev-led.on { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-soft); }
     .dev-led.off { background: var(--rose); box-shadow: 0 0 0 3px var(--rose-soft); }
 
-    /* Centered Responsive Workspace (immune to fullscreen/4K stretching) */
+    /* Centered Responsive Workspace (fluid across 960x640 up to 4K fullscreen) */
     .workspace {
       flex: 1;
       display: flex;
@@ -153,11 +167,11 @@
 
     .main {
       width: 100%;
-      max-width: 1020px;
+      max-width: 1120px;
       height: 100%;
-      max-height: 600px;
+      max-height: 640px;
       display: grid;
-      grid-template-columns: 396px 1fr;
+      grid-template-columns: minmax(388px, 41%) 1fr;
       gap: 16px;
       min-height: 0;
     }
@@ -211,7 +225,7 @@
     /* Crisp Hardware Bezel — locked 1:1 ratio regardless of window height */
     .lcd-bezel {
       position: relative;
-      height: min(312px, calc(100% - 28px));
+      height: min(350px, calc(100% - 28px));
       max-width: 100%;
       aspect-ratio: 1 / 1;
       padding: 7px;
@@ -228,6 +242,7 @@
       border-radius: 16px;
       overflow: hidden;
       background: #0f172a;
+      container-type: size;
     }
 
     .lcd-media {
@@ -239,11 +254,11 @@
       display: block;
     }
 
-    /* Live HUD Preview matching Rust compositor */
+    /* Live HUD Preview matching Rust compositor (container-scaled so fullscreen stays proportional) */
     .hud-layer {
       position: absolute;
       inset: 0;
-      padding: 14px;
+      padding: 4.6cqmin;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -254,14 +269,14 @@
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 8px;
+      gap: 2.6cqmin;
     }
 
     .hud-pill {
-      padding: 5px 11px;
-      border-radius: 10px;
+      padding: 1.7cqmin 3.6cqmin;
+      border-radius: 3.2cqmin;
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 3.9cqmin;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -292,16 +307,16 @@
     }
     .hud-center-clock {
       font-family: var(--mono);
-      font-size: 62px;
+      font-size: 20.5cqmin;
       font-weight: 700;
       letter-spacing: -0.04em;
       line-height: 1;
       font-variant-numeric: tabular-nums;
     }
     .hud-center-date {
-      margin-top: 6px;
+      margin-top: 2cqmin;
       font-family: var(--mono);
-      font-size: 13px;
+      font-size: 4.3cqmin;
       font-weight: 600;
       letter-spacing: 0.08em;
     }
@@ -315,10 +330,10 @@
       justify-content: center;
     }
     .hud-bottom-clock {
-      padding: 6px 18px;
-      border-radius: 12px;
+      padding: 2cqmin 6cqmin;
+      border-radius: 4cqmin;
       font-family: var(--mono);
-      font-size: 26px;
+      font-size: 8.6cqmin;
       font-weight: 700;
       letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums;
@@ -628,19 +643,34 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <span class="brand-name">VK-Cool Lite</span>
-        <span class="res-chip">480×480</span>
-      </div>
-      <div class="top-right">
-        <div class="sync-status" id="sync-status">
-          <span class="spinner"></span>
-          <span id="sync-text">已同步</span>
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-logo" id="brand-logo" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+              <defs>
+                <linearGradient id="vkBrandBg" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#1E293B"/>
+                  <stop offset="100%" stop-color="#0B1220"/>
+                </linearGradient>
+              </defs>
+              <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#vkBrandBg)"/>
+              <rect x="13" y="13" width="230" height="230" rx="51" fill="none" stroke="#38BDF8" stroke-opacity="0.34" stroke-width="8"/>
+              <path d="M52 72 L96 186 L138 72" fill="none" stroke="#38BDF8" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M198 74 L146 128 L200 184" fill="none" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-name">VK-Cool Lite</span>
+          <span class="res-chip">480×480</span>
         </div>
-        <div class="dev-pill">
-          <span class="dev-led" id="dev-led"></span>
-          <span id="dev-text">连接中...</span>
+        <div class="top-right">
+          <div class="sync-status" id="sync-status">
+            <span class="spinner"></span>
+            <span id="sync-text">已同步</span>
+          </div>
+          <div class="dev-pill">
+            <span class="dev-led" id="dev-led"></span>
+            <span id="dev-text">连接中...</span>
+          </div>
         </div>
       </div>
     </header>

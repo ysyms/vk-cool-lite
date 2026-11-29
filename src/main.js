@@ -87,11 +87,28 @@ function setSyncState(mode, msg) {
   syncText.textContent = msg;
 }
 
+let currentUiScale = 1;
+
+function updateViewportScale() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  // Default window (960x640) stays 1.0x; maximized 1080p/2K/4K smoothly scales up with vector sharpness
+  const target = Math.min(vw / 1160, vh / 700);
+  const scale = target > 1.05 ? Math.min(3.2, Math.round(target * 100) / 100) : 1;
+  if (scale !== currentUiScale) {
+    currentUiScale = scale;
+    document.documentElement.style.setProperty('--ui-scale', String(scale));
+  }
+  if (state.media_kind === 'builtin') {
+    drawBuiltinThemeCanvas(state.builtin_theme);
+  }
+}
+
 /**
  * Draw crisp procedural builtin theme once onto HiDPI 2D canvas (zero idle rAF loop).
  */
 function drawBuiltinThemeCanvas(theme) {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = (window.devicePixelRatio || 1) * currentUiScale;
   const size = Math.round((themeCanvas.clientWidth || 330) * dpr);
   if (themeCanvas.width !== size || themeCanvas.height !== size) {
     themeCanvas.width = size;
@@ -469,12 +486,14 @@ try {
   });
 } catch (_) {}
 
-// Redraw builtin canvas crisply on resize
+// Redraw builtin canvas crisply on resize & smoothly scale maximized/4K viewports
+window.addEventListener('resize', updateViewportScale);
 new ResizeObserver(() => {
   if (state.media_kind === 'builtin') {
     drawBuiltinThemeCanvas(state.builtin_theme);
   }
 }).observe(themeCanvas);
+updateViewportScale();
 
 async function poll() {
   try {
