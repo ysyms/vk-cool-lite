@@ -1,0 +1,331 @@
+use crate::pawnio::{PawnIoAmdSensor, PawnIoStatus};
+use chrono::Local;
+use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+use nvml_wrapper::Nvml;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TelemetrySnapshot {
+    pub cpu_usage: u32,
+    pub cpu_temp: Option<u32>,
+    pub cpu_temp_note: Option<String>,
+    pub cpu_temp_action: Option<String>, // "install_pawnio" | "relaunch_admin"
+    pub gpu_temp: Option<u32>,
+    pub gpu_usage: Option<u32>,
+    pub clock: String,
+    pub date_str: String,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+impl FileTime {
+    fn to_u64(self) -> u64 {
+        ((self.high as u64) << 32) | (self.low as u64)
+    }
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemTimes(
+        lp_idle_time: *mut FileTime,
+        lp_kernel_time: *mut FileTime,
+        lp_user_time: *mut FileTime,
+    ) -> i32;
+
+    fn OpenFileMappingW(dw_desired_access: u32, b_inherit_handle: i32, lp_name: *const u16) -> *mut c_void;
+    fn MapViewOfFile(
+        h_file_mapping_object: *mut c_void,
+        dw_desired_access: u32,
+        dw_file_offset_high: u32,
+        dw_file_offset_low: u32,
+        dw_number_of_bytes_to_map: usize,
+    ) -> *const u8;
+    fn UnmapViewOfFile(lp_base_address: *const u8) -> i32;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+    fn CreateMutexW(lp_mutex_attributes: *mut c_void, b_initial_owner: i32, lp_name: *const u16) -> *mut c_void;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn IsUserAnAdmin() -> i32;
+    fn ShellExecuteW(
+        hwnd: *mut c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
+pub fn is_elevated() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// Ensure single instance across user session; retries briefly to allow clean admin relaunch handoff.
+pub fn acquire_single_instance_mutex() -> bool {
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Local\\VKCoolLiteSingleInstanceMutex\0".encode_utf16().collect();
+
+    for attempt in 0..15 {
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr());
+            if handle.is_null() {
+                return true;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(handle);
+                if attempt < 14 {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    continue;
+                }
+                return false;
+            }
+            SINGLE_INSTANCE_MUTEX.store(handle as isize, Ordering::SeqCst);
+            return true;
+        }
+    }
+    false
+}
+
+/// Release the single-instance mutex so an elevated child instance can immediately start.
+pub fn release_single_instance_mutex() {
+    let raw = SINGLE_INSTANCE_MUTEX.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            CloseHandle(raw as *mut c_void);
+        }
+    }
+}
+
+/// Relaunch current executable with UAC elevation so Global\HWiNFO_SENS_SM2 can be read.
+pub fn relaunch_as_admin() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to get exe path: {e}"))?;
+    let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            exe_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if ret <= 32 {
+        return Err("用户取消了管理员授权或启动失败".to_string());
+    }
+    Ok(())
+}
+
+pub struct TelemetryCollector {
+    prev_idle: u64,
+    prev_kernel: u64,
+    prev_user: u64,
+    has_prev: bool,
+    nvml: Option<Nvml>,
+    pawnio: PawnIoAmdSensor,
+}
+
+impl TelemetryCollector {
+    pub fn new() -> Self {
+        let mut c = Self {
+            prev_idle: 0,
+            prev_kernel: 0,
+            prev_user: 0,
+            has_prev: false,
+            nvml: Nvml::init().ok(),
+            pawnio: PawnIoAmdSensor::new(),
+        };
+        let _ = c.sample_cpu_usage();
+        c
+    }
+
+    fn sample_cpu_usage(&mut self) -> u32 {
+        let mut idle = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        if ok == 0 {
+            return 0;
+        }
+        let i = idle.to_u64();
+        let k = kernel.to_u64();
+        let u = user.to_u64();
+
+        if !self.has_prev {
+            self.prev_idle = i;
+            self.prev_kernel = k;
+            self.prev_user = u;
+            self.has_prev = true;
+            return 0;
+        }
+
+        let di = i.saturating_sub(self.prev_idle);
+        let dk = k.saturating_sub(self.prev_kernel);
+        let du = u.saturating_sub(self.prev_user);
+        self.prev_idle = i;
+        self.prev_kernel = k;
+        self.prev_user = u;
+
+        let total = dk + du;
+        if total == 0 {
+            return 0;
+        }
+        let busy = total.saturating_sub(di);
+        ((busy as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u32
+    }
+
+    pub fn sample(&mut self) -> TelemetrySnapshot {
+        let cpu_usage = self.sample_cpu_usage();
+
+        // Priority 1: Direct hardware SMN read via signed PawnIO driver (works standalone, zero external apps)
+        let (cpu_temp, cpu_temp_note, cpu_temp_action) = if let Some(t) = self.pawnio.read_cpu_temp() {
+            (Some(t), None, None)
+        } else if let (Some(t), _) = read_hwinfo_cpu_temp() {
+            // Priority 2: Fallback to HWiNFO64 shared memory if running
+            (Some(t), None, None)
+        } else {
+            match self.pawnio.status() {
+                PawnIoStatus::NotInstalled => (
+                    None,
+                    Some("需安装内置 PawnIO 签名驱动以直读 CPU 温度".to_string()),
+                    Some("install_pawnio".to_string()),
+                ),
+                PawnIoStatus::NeedAdmin => (
+                    None,
+                    Some("需管理员权限访问 PawnIO 温度传感器".to_string()),
+                    Some("relaunch_admin".to_string()),
+                ),
+                PawnIoStatus::Ready => (None, Some("未能解析 CPU 温度传感器".to_string()), None),
+            }
+        };
+
+        let (gpu_temp, gpu_usage) = if let Some(ref nvml) = self.nvml {
+            if let Ok(dev) = nvml.device_by_index(0) {
+                let t = dev.temperature(TemperatureSensor::Gpu).ok();
+                let u = dev.utilization_rates().ok().map(|r| r.gpu);
+                (t, u)
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let now = Local::now();
+        let clock = now.format("%H:%M").to_string();
+        let date_str = now.format("%m/%d %a").to_string().to_uppercase();
+
+        TelemetrySnapshot {
+            cpu_usage,
+            cpu_temp,
+            cpu_temp_note,
+            cpu_temp_action,
+            gpu_temp,
+            gpu_usage,
+            clock,
+            date_str,
+        }
+    }
+}
+
+/// Read CPU temperature from HWiNFO Shared Memory (Global\HWiNFO_SENS_SM2) if available.
+fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
+    const FILE_MAP_READ: u32 = 0x0004;
+    let name: Vec<u16> = "Global\\HWiNFO_SENS_SM2\0".encode_utf16().collect();
+
+    unsafe {
+        let handle = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
+        if handle.is_null() {
+            return (
+                None,
+                Some("开启 HWiNFO 共享内存并授权管理员即可显示".to_string()),
+            );
+        }
+
+        let hdr_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 44);
+        if hdr_ptr.is_null() {
+            CloseHandle(handle);
+            return (None, Some("无法映射 HWiNFO 共享内存".to_string()));
+        }
+
+        let hdr = std::slice::from_raw_parts(hdr_ptr, 44);
+        let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        if magic != 0x53695748 {
+            UnmapViewOfFile(hdr_ptr);
+            CloseHandle(handle);
+            return (None, Some("HWiNFO 共享内存格式不匹配".to_string()));
+        }
+
+        let reading_offset = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]) as usize;
+        let reading_size = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]) as usize;
+        let reading_count = u32::from_le_bytes([hdr[36], hdr[37], hdr[38], hdr[39]]) as usize;
+
+        UnmapViewOfFile(hdr_ptr);
+
+        if reading_count == 0 || reading_size < 300 || reading_count > 4096 {
+            CloseHandle(handle);
+            return (None, None);
+        }
+
+        let total_size = reading_offset + reading_size * reading_count;
+        let full_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, total_size);
+        if full_ptr.is_null() {
+            CloseHandle(handle);
+            return (None, None);
+        }
+
+        let data = std::slice::from_raw_parts(full_ptr, total_size);
+        let mut best_temp: Option<u32> = None;
+
+        for idx in 0..reading_count {
+            let base = reading_offset + idx * reading_size;
+            if base + reading_size > data.len() {
+                break;
+            }
+            let entry = &data[base..base + reading_size];
+            let t_reading = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+            if t_reading != 1 {
+                continue;
+            }
+
+            let label_orig = cstr_lossy(&entry[12..140]);
+            let label_user = cstr_lossy(&entry[140..268]);
+            let combined = format!("{label_orig} {label_user}").to_ascii_lowercase();
+
+            if combined.contains("tctl/tdie")
+                || combined.contains("cpu package")
+                || combined.contains("cpu (tctl")
+                || combined == "cpu"
+            {
+                if entry.len() >= 292 {
+                    let val = f64::from_le_bytes(entry[284..292].try_into().unwrap_or([0; 8]));
+                    if val > 10.0 && val < 120.0 {
+                        best_temp = Some(val.round() as u32);
+                        break;
+                    }
+                }
+            }
+        }
+
+        UnmapViewOfFile(full_ptr);
+        CloseHandle(handle);
+        (best_temp, None)
+    }
+}
+
+fn cstr_lossy(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
