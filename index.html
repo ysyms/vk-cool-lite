@@ -53,8 +53,7 @@
     .topbar {
       height: 48px;
       padding: 0 20px;
-      background: rgba(255, 255, 255, 0.88);
-      backdrop-filter: blur(12px);
+      background: rgba(255, 255, 255, 0.96);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -280,18 +279,17 @@
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
-      backdrop-filter: blur(8px);
       transition: background 0.15s, color 0.15s;
     }
     .hud-layer.dark-hud .hud-pill {
-      background: rgba(10, 15, 26, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(10, 15, 26, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.12);
     }
     .hud-layer.dark-hud .hud-pill.cpu { color: #38bdf8; }
     .hud-layer.dark-hud .hud-pill.gpu { color: #34d399; }
 
     .hud-layer.light-hud .hud-pill {
-      background: rgba(255, 255, 255, 0.84);
+      background: rgba(255, 255, 255, 0.9);
       border: 1px solid rgba(15, 23, 42, 0.08);
       box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
     }
@@ -337,10 +335,9 @@
       font-weight: 700;
       letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums;
-      backdrop-filter: blur(8px);
-      background: rgba(10, 15, 26, 0.72);
+      background: rgba(10, 15, 26, 0.82);
       color: #f8fafc;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.12);
     }
 
     /* Output controls */
@@ -688,8 +685,8 @@
           <div class="lcd-bezel">
             <div class="lcd-screen" id="lcd-screen">
               <canvas class="lcd-media" id="theme-canvas"></canvas>
+              <canvas class="lcd-media" id="preview-canvas" width="240" height="240" style="display:none"></canvas>
               <img class="lcd-media" id="preview-img" style="display:none" alt="" />
-              <video class="lcd-media" id="preview-video" style="display:none" autoplay loop muted playsinline></video>
 
               <div class="hud-layer light-hud" id="hud-layer">
                 <div class="hud-top">

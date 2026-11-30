@@ -1,6 +1,6 @@
 [package]
 name = "vk-cool-lite"
-version = "0.1.1"
+version = "0.1.2"
 description = "Ultra-lightweight AIO LCD controller for Vk-Copl-08 (480x480)"
 authors = ["ysyms"]
 edition = "2021"

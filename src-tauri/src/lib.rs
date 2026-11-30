@@ -259,6 +259,12 @@ async fn apply_config(
 }
 
 #[tauri::command]
+fn get_preview_frame(engine: tauri::State<'_, Arc<SharedEngine>>) -> tauri::ipc::Response {
+    let bytes = engine.compositor.lock().current_preview_rgba240();
+    tauri::ipc::Response::new(bytes)
+}
+
+#[tauri::command]
 fn install_pawnio() -> Result<(), String> {
     pawnio::install_embedded_pawnio()
 }
@@ -353,7 +359,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(engine)
-        .invoke_handler(tauri::generate_handler![get_state, apply_config, relaunch_admin, install_pawnio])
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            get_preview_frame,
+            apply_config,
+            relaunch_admin,
+            install_pawnio
+        ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "打开控制台", true, None::<&str>)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "暂停 / 恢复推屏", true, None::<&str>)?;
@@ -405,7 +417,10 @@ pub fn run() {
                 });
             });
 
-            open_or_focus_main_window(app.handle());
+            let start_silent = std::env::args().any(|a| a == "--silent");
+            if !start_silent {
+                open_or_focus_main_window(app.handle());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -109,6 +109,40 @@ impl FrameCompositor {
         self.frames_rgb565.len()
     }
 
+    /// Return a lightweight 240x240 RGBA8 preview directly from already-decoded RGB565 RAM frames.
+    /// Zero FFmpeg overhead, zero browser video hardware decoding (0% Video Decode GPU usage).
+    pub fn current_preview_rgba240(&self) -> Vec<u8> {
+        const PW: usize = 240;
+        const PH: usize = 240;
+        let mut rgba = vec![0u8; PW * PH * 4];
+        if self.frames_rgb565.is_empty() {
+            return rgba;
+        }
+        let idx = self.frame_index.min(self.frames_rgb565.len() - 1);
+        let src = &self.frames_rgb565[idx];
+        if src.len() < PIXEL_COUNT {
+            return rgba;
+        }
+        let w = FRAME_WIDTH as usize;
+        for py in 0..PH {
+            let sy = py * 2;
+            let row_off = sy * w;
+            let dst_row = py * PW * 4;
+            for px_x in 0..PW {
+                let px = src[row_off + px_x * 2];
+                let r5 = ((px >> 11) & 0x1F) as u8;
+                let g6 = ((px >> 5) & 0x3F) as u8;
+                let b5 = (px & 0x1F) as u8;
+                let di = dst_row + px_x * 4;
+                rgba[di] = (r5 << 3) | (r5 >> 2);
+                rgba[di + 1] = (g6 << 2) | (g6 >> 4);
+                rgba[di + 2] = (b5 << 3) | (b5 >> 2);
+                rgba[di + 3] = 255;
+            }
+        }
+        rgba
+    }
+
     /// Compose next frame directly in RGB565 with zero per-frame allocations and integer LUT brightness.
     pub fn render_next_rgb565(
         &mut self,

@@ -40,8 +40,9 @@ const cacheMeta = document.getElementById('cache-meta');
 
 const lcdScreen = document.getElementById('lcd-screen');
 const themeCanvas = document.getElementById('theme-canvas');
+const previewCanvas = document.getElementById('preview-canvas');
+const previewCtx = previewCanvas.getContext('2d', { alpha: false });
 const previewImg = document.getElementById('preview-img');
-const previewVideo = document.getElementById('preview-video');
 
 const hudLayer = document.getElementById('hud-layer');
 const hudCpu = document.getElementById('hud-cpu');
@@ -197,11 +198,48 @@ function drawBuiltinThemeCanvas(theme) {
   }
 }
 
-function releaseHiddenVideo() {
-  if (!previewVideo.paused) previewVideo.pause();
-  if (previewVideo.getAttribute('src')) {
-    previewVideo.removeAttribute('src');
-    previewVideo.load();
+let previewTimer = null;
+let previewInFlight = false;
+let lastCachedFrames = -1;
+
+function stopVideoPreviewLoop() {
+  if (previewTimer) {
+    clearInterval(previewTimer);
+    previewTimer = null;
+  }
+}
+
+async function fetchSinglePreviewFrame() {
+  if (previewInFlight || state.media_kind === 'builtin' || state.media_kind === 'image') return;
+  previewInFlight = true;
+  try {
+    const buf = await invoke('get_preview_frame');
+    if (buf && buf.byteLength === 240 * 240 * 4 && previewCtx) {
+      const imgData = new ImageData(new Uint8ClampedArray(buf), 240, 240);
+      previewCtx.putImageData(imgData, 0, 0);
+    }
+  } catch (_) {
+  } finally {
+    previewInFlight = false;
+  }
+}
+
+function syncPreviewLoopState() {
+  const needsAnimated =
+    (state.media_kind === 'video' || state.media_kind === 'gif') &&
+    state.media_path &&
+    state.pushing &&
+    state.fps > 0;
+  const activeWindow = document.visibilityState === 'visible' && document.hasFocus();
+
+  if (needsAnimated && activeWindow) {
+    if (!previewTimer) {
+      fetchSinglePreviewFrame();
+      // Lightweight 10 FPS RAM-frame preview (0% Video Decode GPU; pauses instantly on blur/minimize)
+      previewTimer = setInterval(fetchSinglePreviewFrame, 100);
+    }
+  } else {
+    stopVideoPreviewLoop();
   }
 }
 
@@ -209,28 +247,26 @@ function updatePreviewMedia() {
   lcdScreen.style.filter = `brightness(${Math.max(20, state.brightness)}%)`;
 
   if (state.media_kind === 'builtin' || !state.media_path) {
-    releaseHiddenVideo();
+    stopVideoPreviewLoop();
     previewImg.style.display = 'none';
-    previewVideo.style.display = 'none';
+    previewCanvas.style.display = 'none';
     themeCanvas.style.display = 'block';
     drawBuiltinThemeCanvas(state.builtin_theme);
     return;
   }
 
-  const src = convertFileSrc(state.media_path);
   themeCanvas.style.display = 'none';
 
-  if (state.media_kind === 'video') {
+  if (state.media_kind === 'video' || state.media_kind === 'gif') {
     previewImg.style.display = 'none';
-    previewVideo.style.display = 'block';
-    if (previewVideo.src !== src) {
-      previewVideo.src = src;
-      previewVideo.play().catch(() => {});
-    }
+    previewCanvas.style.display = 'block';
+    fetchSinglePreviewFrame();
+    syncPreviewLoopState();
   } else {
-    releaseHiddenVideo();
-    previewVideo.style.display = 'none';
+    stopVideoPreviewLoop();
+    previewCanvas.style.display = 'none';
     previewImg.style.display = 'block';
+    const src = convertFileSrc(state.media_path);
     if (previewImg.src !== src) previewImg.src = src;
   }
 }
@@ -359,9 +395,14 @@ function scheduleApply(delayMs = 0, busyMsg = '同步中...') {
       const snap = await invoke('apply_config', { newConfig: { ...state } });
       if (mySeq !== syncSeq) return;
       Object.assign(state, snap.config);
+      lastCachedFrames = snap.cached_frames;
       cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
       renderTelemetry(snap.telemetry);
       renderDevice(snap.device);
+      if (state.media_kind === 'video' || state.media_kind === 'gif') {
+        fetchSinglePreviewFrame();
+        syncPreviewLoopState();
+      }
       setSyncState('', '已同步');
     } catch (err) {
       if (mySeq !== syncSeq) return;
@@ -412,6 +453,7 @@ pushToggle.addEventListener('change', () => {
   state.pushing = pushToggle.checked;
   pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
   renderDevice(lastDevice);
+  syncPreviewLoopState();
   scheduleApply(0, state.pushing ? '恢复推流...' : '暂停推流...');
 });
 
@@ -488,6 +530,9 @@ try {
 
 // Redraw builtin canvas crisply on resize & smoothly scale maximized/4K viewports
 window.addEventListener('resize', updateViewportScale);
+window.addEventListener('focus', syncPreviewLoopState);
+window.addEventListener('blur', syncPreviewLoopState);
+document.addEventListener('visibilitychange', syncPreviewLoopState);
 new ResizeObserver(() => {
   if (state.media_kind === 'builtin') {
     drawBuiltinThemeCanvas(state.builtin_theme);
@@ -498,9 +543,14 @@ updateViewportScale();
 async function poll() {
   try {
     const snap = await invoke('get_state');
+    const framesChanged = snap.cached_frames !== lastCachedFrames;
+    lastCachedFrames = snap.cached_frames;
     cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
     renderTelemetry(snap.telemetry);
     renderDevice(snap.device);
+    if (framesChanged && (state.media_kind === 'video' || state.media_kind === 'gif')) {
+      fetchSinglePreviewFrame();
+    }
   } catch (_) {}
 }
 
