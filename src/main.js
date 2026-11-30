@@ -198,15 +198,18 @@ function drawBuiltinThemeCanvas(theme) {
   }
 }
 
-let previewTimer = null;
+let previewRafId = null;
+let previewLastDrawMs = 0;
+let previewActiveFps = 0;
 let previewInFlight = false;
 let lastCachedFrames = -1;
 
 function stopVideoPreviewLoop() {
-  if (previewTimer) {
-    clearInterval(previewTimer);
-    previewTimer = null;
+  if (previewRafId !== null) {
+    cancelAnimationFrame(previewRafId);
+    previewRafId = null;
   }
+  previewActiveFps = 0;
 }
 
 async function fetchSinglePreviewFrame() {
@@ -224,6 +227,19 @@ async function fetchSinglePreviewFrame() {
   }
 }
 
+function previewRafTick(now) {
+  previewRafId = null;
+  const targetFps = Math.max(1, Math.min(60, state.fps || 0));
+  const intervalMs = 1000 / targetFps;
+  if (now - previewLastDrawMs >= intervalMs - 1.5) {
+    previewLastDrawMs = now;
+    fetchSinglePreviewFrame();
+  }
+  if (previewActiveFps > 0) {
+    previewRafId = requestAnimationFrame(previewRafTick);
+  }
+}
+
 function syncPreviewLoopState() {
   const needsAnimated =
     (state.media_kind === 'video' || state.media_kind === 'gif') &&
@@ -233,10 +249,12 @@ function syncPreviewLoopState() {
   const activeWindow = document.visibilityState === 'visible' && document.hasFocus();
 
   if (needsAnimated && activeWindow) {
-    if (!previewTimer) {
-      fetchSinglePreviewFrame();
-      // Lightweight 10 FPS RAM-frame preview (0% Video Decode GPU; pauses instantly on blur/minimize)
-      previewTimer = setInterval(fetchSinglePreviewFrame, 100);
+    const targetFps = Math.max(1, Math.min(60, state.fps));
+    if (previewActiveFps !== targetFps || previewRafId === null) {
+      stopVideoPreviewLoop();
+      previewActiveFps = targetFps;
+      previewLastDrawMs = 0;
+      previewRafId = requestAnimationFrame(previewRafTick);
     }
   } else {
     stopVideoPreviewLoop();
