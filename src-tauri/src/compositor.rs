@@ -22,12 +22,21 @@ pub enum MediaKind {
     Video,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum BuiltinTheme {
     Glacier,
+    Daylight,
+    Sky,
+    Mint,
     Aurora,
     Precision,
+}
+
+impl BuiltinTheme {
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Glacier | Self::Daylight | Self::Sky | Self::Mint)
+    }
 }
 
 impl Default for BuiltinTheme {
@@ -80,6 +89,7 @@ impl Default for DisplayConfig {
             show_clock: true,
         }
     }
+
 }
 
 /// Pre-decoded frame store in compact RGB565 (460 KB/frame — 50% less RAM than RGBA).
@@ -172,7 +182,7 @@ impl FrameCompositor {
         let src = &self.frames_rgb565[self.frame_index];
         self.work_pixels.copy_from_slice(src);
 
-        let is_light_hud = cfg.media_kind == MediaKind::Builtin && cfg.builtin_theme == BuiltinTheme::Glacier;
+        let is_light_hud = cfg.media_kind == MediaKind::Builtin && cfg.builtin_theme.is_light();
         self.draw_hud(cfg, telemetry, is_light_hud);
 
         // Apply brightness + optional RB channel swap via precomputed integer LUT (zero float ops per pixel)
@@ -328,28 +338,20 @@ impl FrameCompositor {
             }
         }
 
-        // Center-stage clock for Builtin themes + optional bottom RAM pill
+        // Center-stage clock (with live ticking second hand / 60s sweeping arc) for Builtin themes + optional bottom RAM pill
         if cfg.media_kind == MediaKind::Builtin {
             if cfg.show_clock {
-                let clock_scale = PxScale::from(92.0);
-                let cw = measure_text_width(&font, clock_scale, &t.clock);
-                let cx = (FRAME_WIDTH as f32 - cw) * 0.5;
-                draw_text_565(&mut self.work_pixels, &font, clock_scale, &t.clock, cx, 184.0, clock_col);
-
-                let date_scale = PxScale::from(22.0);
-                let dw = measure_text_width(&font, date_scale, &t.date_str);
-                let dx = (FRAME_WIDTH as f32 - dw) * 0.5;
-                draw_text_565(&mut self.work_pixels, &font, date_scale, &t.date_str, dx, 286.0, date_col);
+                self.draw_builtin_clock(&font, cfg.builtin_theme, t);
             }
             if cfg.show_ram_usage {
                 let label = format!("RAM {}%", t.ram_usage);
-                let scale = PxScale::from(22.0);
+                let scale = PxScale::from(21.0);
                 let rw = measure_text_width(&font, scale, &label);
-                let pw = (rw.ceil() as u32 + 30).clamp(118, 200);
+                let pw = (rw.ceil() as u32 + 28).clamp(114, 196);
                 let x0 = (FRAME_WIDTH - pw) / 2;
-                let y0 = FRAME_HEIGHT - 66;
-                blend_rounded_rect_565(&mut self.work_pixels, x0, y0, pw, 42, 14, pill_bg);
-                draw_text_565(&mut self.work_pixels, &font, scale, &label, x0 as f32 + (pw as f32 - rw) * 0.5, (y0 + 10) as f32, ram_col);
+                let y0 = FRAME_HEIGHT - 56;
+                blend_rounded_rect_565(&mut self.work_pixels, x0, y0, pw, 38, 13, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, scale, &label, x0 as f32 + (pw as f32 - rw) * 0.5, (y0 + 8) as f32, ram_col);
             }
         } else {
             // Custom Video/GIF/Image: bottom pill(s) — clock & optional RAM side-by-side
@@ -396,6 +398,162 @@ impl FrameCompositor {
                     draw_text_565(&mut self.work_pixels, &font, ram_scale, &ram_label, x0 as f32 + (pw as f32 - rw) * 0.5, (y0 + 11) as f32, ram_col);
                 }
                 (false, false) => {}
+            }
+        }
+    }
+
+    /// Draw crisp high-visibility 480x480 clock face with live ticking second hand or 60-second sweeping arc.
+    fn draw_builtin_clock(&mut self, font: &FontArc, theme: BuiltinTheme, t: &TelemetrySnapshot) {
+        let cx = 240.0f32;
+        let cy = 256.0f32;
+        let sec = (t.second % 60) as f32;
+        let min = (t.minute % 60) as f32 + sec / 60.0;
+        let hr = (t.hour % 12) as f32 + min / 60.0;
+
+        let sec_ang = (sec / 60.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let min_ang = (min / 60.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let hr_ang = (hr / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+
+        match theme {
+            BuiltinTheme::Glacier | BuiltinTheme::Mint | BuiltinTheme::Precision => {
+                // High-contrast analog watch face with bold hour/minute hands, vivid ticking second hand, and digital HH:MM:SS
+                let (hr_col, min_col, sec_col, pivot_in, date_col, dig_col, dig_bg) = match theme {
+                    BuiltinTheme::Glacier => (
+                        [15u8, 23, 42, 255],    // Slate 900
+                        [30u8, 41, 59, 255],    // Slate 800
+                        [249u8, 115, 22, 255],  // Vivid Orange second hand
+                        [255u8, 255, 255, 255],
+                        [71u8, 85, 105, 255],
+                        [2u8, 132, 199, 255],
+                        [241u8, 245, 249, 235],
+                    ),
+                    BuiltinTheme::Mint => (
+                        [6u8, 78, 59, 255],     // Emerald 900
+                        [15u8, 118, 110, 255],  // Teal 700
+                        [16u8, 185, 129, 255],  // Vivid Emerald second hand
+                        [255u8, 255, 255, 255],
+                        [15u8, 118, 110, 220],
+                        [5u8, 150, 105, 255],
+                        [236u8, 253, 245, 235],
+                    ),
+                    _ => (
+                        [248u8, 250, 252, 255], // White hour hand
+                        [203u8, 213, 225, 255], // Silver minute hand
+                        [239u8, 68, 68, 255],   // Racing Red second hand
+                        [15u8, 23, 42, 255],
+                        [148u8, 163, 184, 255],
+                        [56u8, 189, 248, 255],
+                        [15u8, 23, 42, 210],
+                    ),
+                };
+
+                // Date label cleanly in upper half of dial (above pivot)
+                let date_scale = PxScale::from(20.0);
+                let dw = measure_text_width(font, date_scale, &t.date_str);
+                draw_text_565(&mut self.work_pixels, font, date_scale, &t.date_str, cx - dw * 0.5, cy - 82.0, date_col);
+
+                // Crisp digital HH:MM:SS pill in lower half of dial
+                let dig_scale = PxScale::from(24.0);
+                let tw = measure_text_width(font, dig_scale, &t.clock_sec);
+                let pw = (tw.ceil() as u32 + 24).clamp(116, 168);
+                let px0 = (cx as u32).saturating_sub(pw / 2);
+                let py0 = (cy + 48.0) as u32;
+                blend_rounded_rect_565(&mut self.work_pixels, px0, py0, pw, 34, 10, dig_bg);
+                draw_text_565(&mut self.work_pixels, font, dig_scale, &t.clock_sec, cx - tw * 0.5, (py0 + 5) as f32, dig_col);
+
+                // Hour hand (thick, unmistakable at 480x480)
+                draw_capsule_line_565(
+                    &mut self.work_pixels,
+                    cx - hr_ang.cos() * 16.0,
+                    cy - hr_ang.sin() * 16.0,
+                    cx + hr_ang.cos() * 76.0,
+                    cy + hr_ang.sin() * 76.0,
+                    5.2,
+                    hr_col,
+                );
+                // Minute hand
+                draw_capsule_line_565(
+                    &mut self.work_pixels,
+                    cx - min_ang.cos() * 20.0,
+                    cy - min_ang.sin() * 20.0,
+                    cx + min_ang.cos() * 114.0,
+                    cy + min_ang.sin() * 114.0,
+                    3.6,
+                    min_col,
+                );
+                // Vivid ticking second hand + counterweight tail
+                draw_capsule_line_565(
+                    &mut self.work_pixels,
+                    cx - sec_ang.cos() * 28.0,
+                    cy - sec_ang.sin() * 28.0,
+                    cx + sec_ang.cos() * 128.0,
+                    cy + sec_ang.sin() * 128.0,
+                    1.9,
+                    sec_col,
+                );
+                // Center pivot cap
+                fill_circle_565(&mut self.work_pixels, cx, cy, 8.5, sec_col);
+                fill_circle_565(&mut self.work_pixels, cx, cy, 3.6, pivot_in);
+            }
+            BuiltinTheme::Daylight | BuiltinTheme::Sky | BuiltinTheme::Aurora => {
+                // High-legibility large digital clock + live 60-second sweeping ring + bold :SS readout
+                let (ring_col, dot_col, clock_col, sec_col, date_col) = match theme {
+                    BuiltinTheme::Daylight => (
+                        [239u8, 68, 68, 255],   // Swiss Red arc
+                        [220u8, 38, 38, 255],
+                        [15u8, 23, 42, 255],    // Deep Black digits
+                        [239u8, 68, 68, 255],   // Red :SS
+                        [100u8, 116, 139, 255],
+                    ),
+                    BuiltinTheme::Sky => (
+                        [2u8, 132, 199, 255],   // Sky 600 arc
+                        [14u8, 165, 233, 255],
+                        [12u8, 74, 110, 255],   // Deep Ocean digits
+                        [2u8, 132, 199, 255],   // Sky :SS
+                        [71u8, 85, 105, 255],
+                    ),
+                    _ => (
+                        [34u8, 211, 238, 255],  // Luminous Cyan arc
+                        [224u8, 242, 254, 255],
+                        [248u8, 250, 252, 255], // Crisp White digits
+                        [34u8, 211, 238, 255],  // Cyan :SS
+                        [148u8, 163, 184, 255],
+                    ),
+                };
+
+                // Sweeping 60-second progress arc along r=156 (starts at 12 o'clock)
+                let sweep = ((sec + 1.0) / 60.0) * std::f32::consts::TAU;
+                draw_ring_arc_565(
+                    &mut self.work_pixels,
+                    cx,
+                    cy,
+                    156.0,
+                    5.2,
+                    -std::f32::consts::FRAC_PI_2,
+                    sweep,
+                    ring_col,
+                );
+                // Prominent live ticking orb at the exact current second position
+                let tip_x = cx + sec_ang.cos() * 156.0;
+                let tip_y = cy + sec_ang.sin() * 156.0;
+                fill_circle_565(&mut self.work_pixels, tip_x, tip_y, 9.0, dot_col);
+                fill_circle_565(&mut self.work_pixels, tip_x, tip_y, 3.8, [255, 255, 255, 255]);
+
+                // Giant legible HH:MM
+                let clock_scale = PxScale::from(88.0);
+                let cw = measure_text_width(font, clock_scale, &t.clock);
+                draw_text_565(&mut self.work_pixels, font, clock_scale, &t.clock, cx - cw * 0.5, cy - 64.0, clock_col);
+
+                // Bold live :SS readout right below HH:MM
+                let sec_str = format!(":{:02}", t.second % 60);
+                let sec_scale = PxScale::from(36.0);
+                let sw = measure_text_width(font, sec_scale, &sec_str);
+                draw_text_565(&mut self.work_pixels, font, sec_scale, &sec_str, cx - sw * 0.5, cy + 28.0, sec_col);
+
+                // Crisp date underneath
+                let date_scale = PxScale::from(21.0);
+                let dw = measure_text_width(font, date_scale, &t.date_str);
+                draw_text_565(&mut self.work_pixels, font, date_scale, &t.date_str, cx - dw * 0.5, cy + 74.0, date_col);
             }
         }
     }
@@ -454,6 +612,7 @@ pub fn decode_media_frames(
             Ok(DecodedMedia { frames_rgb565: frames })
         }
     }
+
 }
 
 pub fn detect_media_kind(path: &str) -> MediaKind {
@@ -469,87 +628,108 @@ pub fn detect_media_kind(path: &str) -> MediaKind {
     }
 }
 
-/// Generate crisp 480x480 procedural themes matching modern desktop & white/dark PC builds.
+/// Generate crisp 480x480 procedural themes (4 bright light faces + 2 high-contrast dark faces).
 fn generate_builtin_theme(theme: &BuiltinTheme) -> Vec<u16> {
     let mut pixels = vec![0u16; PIXEL_COUNT];
     let w = FRAME_WIDTH as f32;
     let h = FRAME_HEIGHT as f32;
+    let cx = 240.0f32;
+    let cy = 256.0f32;
 
     match theme {
         BuiltinTheme::Glacier => {
-            // Crisp Ice-White / Sky-Mist gradient with delicate concentric architectural ring & 60 micro-ticks
+            // Crisp bright ice-white studio backdrop + pure white analog dial face
             for y in 0..FRAME_HEIGHT {
                 for x in 0..FRAME_WIDTH {
                     let u = x as f32 / w;
                     let v = y as f32 / h;
-                    let dx = x as f32 - 240.0;
-                    let dy = y as f32 - 240.0;
-                    let dist = (dx * dx + dy * dy).sqrt();
-
-                    // Diagonal icy pearl gradient (#F8FBFF -> #DCEBF8)
-                    let t = (u * 0.45 + v * 0.55).clamp(0.0, 1.0);
-                    let mut r = 247.0 - t * 26.0;
-                    let mut g = 250.0 - t * 14.0;
-                    let mut b = 255.0 - t * 6.0;
-
-                    // Soft radial pastel sky glow near top-center
-                    let gx = x as f32 - 240.0;
-                    let gy = y as f32 - 190.0;
-                    let glow = (1.0 - ((gx * gx + gy * gy).sqrt() / 250.0).min(1.0)).powf(2.0);
-                    r -= glow * 10.0;
-                    g += glow * 2.0;
-
-                    // Delicate precision outer ring at r=196..198
-                    if (dist - 196.0).abs() < 1.3 {
-                        r = r * 0.78 + 14.0 * 0.22;
-                        g = g * 0.78 + 165.0 * 0.22;
-                        b = b * 0.78 + 233.0 * 0.22;
-                    }
-
-                    // 60 micro-ticks along r=182..190
-                    if (181.0..=191.0).contains(&dist) {
-                        let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
-                        let step = std::f32::consts::TAU / 60.0;
-                        let nearest = (angle / step).round();
-                        let diff = (angle - nearest * step).abs() * dist;
-                        let major = (nearest as i32) % 5 == 0;
-                        if diff < if major { 1.3 } else { 0.75 } && (major || dist >= 185.0) {
-                            let mix = if major { 0.42 } else { 0.18 };
-                            r = r * (1.0 - mix) + 14.0 * mix;
-                            g = g * (1.0 - mix) + 116.0 * mix;
-                            b = b * (1.0 - mix) + 184.0 * mix;
-                        }
-                    }
-
-                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(
-                        r.clamp(0.0, 255.0) as u8,
-                        g.clamp(0.0, 255.0) as u8,
-                        b.clamp(0.0, 255.0) as u8,
-                    );
+                    let t = (u * 0.35 + v * 0.65).clamp(0.0, 1.0);
+                    let r = 244.0 - t * 24.0;
+                    let g = 249.0 - t * 14.0;
+                    let b = 255.0 - t * 6.0;
+                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(r as u8, g as u8, b as u8);
                 }
             }
+            // Crisp pure-white raised dial face + bold ocean-blue rim + 12 bold hour ticks
+            fill_circle_565(&mut pixels, cx, cy, 160.0, [203, 213, 225, 255]);
+            fill_circle_565(&mut pixels, cx, cy, 156.0, [255, 255, 255, 255]);
+            draw_watch_ticks_565(&mut pixels, cx, cy, 148.0, [15, 23, 42, 240], [100, 116, 139, 150], [2, 132, 199, 255]);
         }
-        BuiltinTheme::Aurora => {
-            // Smooth silk aurora ribbons on deep midnight slate
+        BuiltinTheme::Daylight => {
+            // Warm Swiss gallery white + subtle precision 60s track ring
+            for y in 0..FRAME_HEIGHT {
+                for x in 0..FRAME_WIDTH {
+                    let v = y as f32 / h;
+                    let r = 253.0 - v * 10.0;
+                    let g = 252.0 - v * 12.0;
+                    let b = 248.0 - v * 16.0;
+                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(r as u8, g as u8, b as u8);
+                }
+            }
+            fill_circle_565(&mut pixels, cx, cy, 162.0, [255, 255, 255, 230]);
+            draw_ring_arc_565(&mut pixels, cx, cy, 156.0, 5.2, 0.0, std::f32::consts::TAU, [226, 232, 240, 255]);
+            for i in 0..12 {
+                let a = (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                let tx = cx + a.cos() * 138.0;
+                let ty = cy + a.sin() * 138.0;
+                fill_circle_565(&mut pixels, tx, ty, if i % 3 == 0 { 3.5 } else { 2.2 }, [148, 163, 184, 220]);
+            }
+        }
+        BuiltinTheme::Sky => {
+            // Luminous sky-blue-to-white airy gradient + crisp sky track ring
             for y in 0..FRAME_HEIGHT {
                 for x in 0..FRAME_WIDTH {
                     let u = x as f32 / w;
                     let v = y as f32 / h;
-
+                    let t = (u * 0.25 + v * 0.75).clamp(0.0, 1.0);
+                    let r = 207.0 + t * 44.0;
+                    let g = 235.0 + t * 18.0;
+                    let b = 254.0;
+                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(r.min(255.0) as u8, g.min(255.0) as u8, b as u8);
+                }
+            }
+            fill_circle_565(&mut pixels, cx, cy, 162.0, [255, 255, 255, 236]);
+            draw_ring_arc_565(&mut pixels, cx, cy, 156.0, 5.2, 0.0, std::f32::consts::TAU, [186, 230, 253, 255]);
+            for i in 0..12 {
+                let a = (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                let tx = cx + a.cos() * 138.0;
+                let ty = cy + a.sin() * 138.0;
+                fill_circle_565(&mut pixels, tx, ty, if i % 3 == 0 { 3.6 } else { 2.2 }, [56, 189, 248, 220]);
+            }
+        }
+        BuiltinTheme::Mint => {
+            // Fresh pale mint-ceramic bright backdrop + pure white watch face + forest-teal ticks
+            for y in 0..FRAME_HEIGHT {
+                for x in 0..FRAME_WIDTH {
+                    let u = x as f32 / w;
+                    let v = y as f32 / h;
+                    let t = (u * 0.35 + v * 0.65).clamp(0.0, 1.0);
+                    let r = 236.0 - t * 28.0;
+                    let g = 253.0 - t * 10.0;
+                    let b = 245.0 - t * 18.0;
+                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(r as u8, g as u8, b as u8);
+                }
+            }
+            fill_circle_565(&mut pixels, cx, cy, 160.0, [167, 243, 208, 255]);
+            fill_circle_565(&mut pixels, cx, cy, 156.0, [255, 255, 255, 255]);
+            draw_watch_ticks_565(&mut pixels, cx, cy, 148.0, [6, 78, 59, 240], [110, 175, 150, 160], [16, 185, 129, 255]);
+        }
+        BuiltinTheme::Aurora => {
+            // Smooth silk aurora ribbons on deep midnight slate + luminous track ring
+            for y in 0..FRAME_HEIGHT {
+                for x in 0..FRAME_WIDTH {
+                    let u = x as f32 / w;
+                    let v = y as f32 / h;
                     let wave1 = (u * 4.2 + v * 1.4).sin() * 0.16 + 0.42;
                     let band1 = (-((v - wave1) * 5.2).powi(2)).exp();
-
                     let wave2 = (u * 3.1 - v * 1.1 + 1.8).cos() * 0.14 + 0.60;
                     let band2 = (-((v - wave2) * 4.5).powi(2)).exp();
-
                     let dx = u - 0.5;
                     let dy = v - 0.5;
                     let vig = (1.0 - (dx * dx + dy * dy).sqrt() * 0.65).clamp(0.45, 1.0);
-
                     let r = (10.0 + band1 * 22.0 + band2 * 95.0) * vig;
                     let g = (18.0 + band1 * 185.0 + band2 * 105.0) * vig;
                     let b = (36.0 + band1 * 210.0 + band2 * 225.0) * vig;
-
                     pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(
                         r.clamp(0.0, 255.0) as u8,
                         g.clamp(0.0, 255.0) as u8,
@@ -557,56 +737,62 @@ fn generate_builtin_theme(theme: &BuiltinTheme) -> Vec<u16> {
                     );
                 }
             }
+            fill_circle_565(&mut pixels, cx, cy, 162.0, [10, 18, 34, 150]);
+            draw_ring_arc_565(&mut pixels, cx, cy, 156.0, 5.2, 0.0, std::f32::consts::TAU, [51, 65, 85, 200]);
         }
         BuiltinTheme::Precision => {
-            // Matte charcoal instrument dial with luminous cyan bezel ticks
+            // High-contrast obsidian luxury chronograph + bold luminous watch indices
             for y in 0..FRAME_HEIGHT {
                 for x in 0..FRAME_WIDTH {
-                    let dx = x as f32 - 240.0;
-                    let dy = y as f32 - 240.0;
+                    let dx = x as f32 - cx;
+                    let dy = y as f32 - cy;
                     let dist = (dx * dx + dy * dy).sqrt();
-
-                    let radial = (1.0 - (dist / 290.0).min(1.0)).powf(1.6);
-                    let mut r = 14.0 + radial * 14.0;
-                    let mut g = 18.0 + radial * 18.0;
-                    let mut b = 26.0 + radial * 24.0;
-
-                    if (dist - 204.0).abs() < 1.2 || (dist - 166.0).abs() < 0.9 {
-                        r += 16.0;
-                        g += 28.0;
-                        b += 38.0;
-                    }
-
-                    if (174.0..=196.0).contains(&dist) {
-                        let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
-                        let step = std::f32::consts::TAU / 60.0;
-                        let nearest = (angle / step).round();
-                        let diff = (angle - nearest * step).abs() * dist;
-                        let major = (nearest as i32) % 5 == 0;
-                        if diff < if major { 1.4 } else { 0.8 } && (major || dist >= 184.0) {
-                            if major {
-                                r = 56.0;
-                                g = 189.0;
-                                b = 248.0;
-                            } else {
-                                r = 71.0;
-                                g = 85.0;
-                                b = 105.0;
-                            }
-                        }
-                    }
-
-                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(
-                        r.clamp(0.0, 255.0) as u8,
-                        g.clamp(0.0, 255.0) as u8,
-                        b.clamp(0.0, 255.0) as u8,
-                    );
+                    let radial = (1.0 - (dist / 290.0).min(1.0)).powf(1.5);
+                    let r = 13.0 + radial * 18.0;
+                    let g = 18.0 + radial * 24.0;
+                    let b = 28.0 + radial * 32.0;
+                    pixels[(y * FRAME_WIDTH + x) as usize] = pack_rgb565(r as u8, g as u8, b as u8);
                 }
             }
+            fill_circle_565(&mut pixels, cx, cy, 160.0, [51, 65, 85, 255]);
+            fill_circle_565(&mut pixels, cx, cy, 156.0, [15, 23, 42, 255]);
+            draw_watch_ticks_565(&mut pixels, cx, cy, 148.0, [241, 245, 249, 245], [100, 116, 139, 175], [56, 189, 248, 255]);
         }
     }
 
     pixels
+}
+
+fn draw_watch_ticks_565(
+    pixels: &mut [u16],
+    cx: f32,
+    cy: f32,
+    r_outer: f32,
+    major_col: [u8; 4],
+    minor_col: [u8; 4],
+    cardinal_col: [u8; 4],
+) {
+    for i in 0..60 {
+        let a = (i as f32 / 60.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let is_cardinal = i % 15 == 0;
+        let is_major = i % 5 == 0;
+        let (r_in, hw, col) = if is_cardinal {
+            (r_outer - 20.0, 3.4, cardinal_col)
+        } else if is_major {
+            (r_outer - 15.0, 2.3, major_col)
+        } else {
+            (r_outer - 7.0, 1.0, minor_col)
+        };
+        draw_capsule_line_565(
+            pixels,
+            cx + a.cos() * r_in,
+            cy + a.sin() * r_in,
+            cx + a.cos() * r_outer,
+            cy + a.sin() * r_outer,
+            hw,
+            col,
+        );
+    }
 }
 
 fn load_system_font() -> Option<FontArc> {
@@ -740,6 +926,103 @@ fn blend_pixel_565(dst: &mut u16, sr: u8, sg: u8, sb: u8, alpha: u16) {
     *dst = pack_rgb565(r, g, b);
 }
 
+fn fill_circle_565(pixels: &mut [u16], cx: f32, cy: f32, radius: f32, rgba: [u8; 4]) {
+    let min_x = ((cx - radius - 1.5).floor() as i32).max(0);
+    let max_x = ((cx + radius + 1.5).ceil() as i32).min(FRAME_WIDTH as i32 - 1);
+    let min_y = ((cy - radius - 1.5).floor() as i32).max(0);
+    let max_y = ((cy + radius + 1.5).ceil() as i32).min(FRAME_HEIGHT as i32 - 1);
+    let base_a = rgba[3] as f32;
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        let row_off = (y as u32 * FRAME_WIDTH) as usize;
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let cov = (radius + 0.7 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * base_a).round() as u16;
+                blend_pixel_565(&mut pixels[row_off + x as usize], rgba[0], rgba[1], rgba[2], a);
+            }
+        }
+    }
+}
+
+fn draw_capsule_line_565(
+    pixels: &mut [u16],
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    half_width: f32,
+    rgba: [u8; 4],
+) {
+    let min_x = (x0.min(x1) - half_width - 1.5).floor().max(0.0) as i32;
+    let max_x = (x0.max(x1) + half_width + 1.5).ceil().min(FRAME_WIDTH as f32 - 1.0) as i32;
+    let min_y = (y0.min(y1) - half_width - 1.5).floor().max(0.0) as i32;
+    let max_y = (y0.max(y1) + half_width + 1.5).ceil().min(FRAME_HEIGHT as f32 - 1.0) as i32;
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len_sq = (vx * vx + vy * vy).max(1e-6);
+    let base_a = rgba[3] as f32;
+
+    for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        let row_off = (y as u32 * FRAME_WIDTH) as usize;
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let t = (((px - x0) * vx + (py - y0) * vy) / len_sq).clamp(0.0, 1.0);
+            let dx = px - (x0 + t * vx);
+            let dy = py - (y0 + t * vy);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let cov = (half_width + 0.75 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * base_a).round() as u16;
+                blend_pixel_565(&mut pixels[row_off + x as usize], rgba[0], rgba[1], rgba[2], a);
+            }
+        }
+    }
+}
+
+fn draw_ring_arc_565(
+    pixels: &mut [u16],
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    half_width: f32,
+    start_angle: f32,
+    sweep_angle: f32,
+    rgba: [u8; 4],
+) {
+    let outer = radius + half_width + 1.5;
+    let min_x = (cx - outer).floor().max(0.0) as i32;
+    let max_x = (cx + outer).ceil().min(FRAME_WIDTH as f32 - 1.0) as i32;
+    let min_y = (cy - outer).floor().max(0.0) as i32;
+    let max_y = (cy + outer).ceil().min(FRAME_HEIGHT as f32 - 1.0) as i32;
+    let base_a = rgba[3] as f32;
+    let full = sweep_angle >= std::f32::consts::TAU - 0.001;
+
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        let row_off = (y as u32 * FRAME_WIDTH) as usize;
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let radial_cov = (half_width + 0.75 - (dist - radius).abs()).clamp(0.0, 1.0);
+            if radial_cov <= 0.0 {
+                continue;
+            }
+            if !full {
+                let ang = (dy.atan2(dx) - start_angle).rem_euclid(std::f32::consts::TAU);
+                if ang > sweep_angle {
+                    continue;
+                }
+            }
+            let a = (radial_cov * base_a).round() as u16;
+            blend_pixel_565(&mut pixels[row_off + x as usize], rgba[0], rgba[1], rgba[2], a);
+        }
+    }
+}
+
 fn blend_rounded_rect_565(pixels: &mut [u16], x0: u32, y0: u32, w: u32, h: u32, radius: u32, rgba: [u8; 4]) {
     let alpha = rgba[3] as u16;
     let r_sq = (radius * radius) as i32;
@@ -777,6 +1060,7 @@ fn blend_rounded_rect_565(pixels: &mut [u16], x0: u32, y0: u32, w: u32, h: u32, 
             blend_pixel_565(&mut pixels[row_off + px as usize], rgba[0], rgba[1], rgba[2], alpha);
         }
     }
+
 }
 
 fn measure_text_width(font: &FontArc, scale: PxScale, text: &str) -> f32 {

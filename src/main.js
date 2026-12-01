@@ -34,6 +34,10 @@ let lastTelemetry = {
   gpu_freq_mhz: null,
   ram_usage: 0,
   clock: '--:--',
+  clock_sec: '--:--:--',
+  hour: 10,
+  minute: 10,
+  second: 30,
   date_str: '---',
 };
 let lastDevice = { connected: false, device_name: 'Vk-Copl-08', resolution: '480x480', error: null };
@@ -130,8 +134,11 @@ function updateViewportScale() {
   }
 }
 
+const LIGHT_THEMES = new Set(['glacier', 'daylight', 'sky', 'mint']);
+
 /**
- * Draw crisp procedural builtin theme once onto HiDPI 2D canvas (zero idle rAF loop).
+ * Draw crisp procedural 480x480-equivalent builtin theme + live ticking second hand onto HiDPI 2D canvas.
+ * Matches Rust compositor 1:1 with zero GPU decode overhead (updates only at 1 Hz when second ticks).
  */
 function drawBuiltinThemeCanvas(theme) {
   const dpr = (window.devicePixelRatio || 1) * currentUiScale;
@@ -143,82 +150,211 @@ function drawBuiltinThemeCanvas(theme) {
   const ctx = themeCanvas.getContext('2d');
   if (!ctx) return;
 
-  const cx = size / 2;
-  const cy = size / 2;
+  const s = size / 480;
+  const cx = 240 * s;
+  const cy = 256 * s;
 
-  if (theme === 'glacier') {
-    const grad = ctx.createLinearGradient(0, 0, size, size);
-    grad.addColorStop(0, '#f7fbff');
-    grad.addColorStop(1, '#dcebf8');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-
-    const glow = ctx.createRadialGradient(cx, size * 0.4, 0, cx, size * 0.4, size * 0.52);
-    glow.addColorStop(0, 'rgba(14, 165, 233, 0.08)');
-    glow.addColorStop(1, 'rgba(14, 165, 233, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, size, size);
-
-    ctx.strokeStyle = 'rgba(14, 165, 233, 0.22)';
-    ctx.lineWidth = Math.max(1, size * 0.004);
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.41, 0, Math.PI * 2);
-    ctx.stroke();
-
+  const drawTicks = (majorCol, minorCol, cardinalCol) => {
     for (let i = 0; i < 60; i++) {
       const a = (i / 60) * Math.PI * 2 - Math.PI / 2;
-      const major = i % 5 === 0;
-      const r0 = size * (major ? 0.378 : 0.388);
-      const r1 = size * 0.4;
-      ctx.strokeStyle = major ? 'rgba(14, 116, 184, 0.42)' : 'rgba(14, 116, 184, 0.18)';
-      ctx.lineWidth = Math.max(1, size * (major ? 0.005 : 0.0025));
+      const isCard = i % 15 === 0;
+      const isMaj = i % 5 === 0;
+      const rOut = 148 * s;
+      const rIn = (isCard ? 128 : isMaj ? 133 : 141) * s;
+      ctx.strokeStyle = isCard ? cardinalCol : isMaj ? majorCol : minorCol;
+      ctx.lineWidth = (isCard ? 6.8 : isMaj ? 4.6 : 2.0) * s;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn);
+      ctx.lineTo(cx + Math.cos(a) * rOut, cy + Math.sin(a) * rOut);
       ctx.stroke();
     }
+  };
+
+  // 1. Background + dial face
+  if (theme === 'glacier') {
+    const grad = ctx.createLinearGradient(0, 0, size * 0.6, size);
+    grad.addColorStop(0, '#f4f9ff');
+    grad.addColorStop(1, '#dcebf9');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath(); ctx.arc(cx, cy, 160 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.fill();
+    drawTicks('#0f172a', 'rgba(100,116,139,0.58)', '#0284c7');
+  } else if (theme === 'daylight') {
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0, '#fdfcf8');
+    grad.addColorStop(1, '#f3f0e8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath(); ctx.arc(cx, cy, 162 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 10.4 * s;
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      ctx.fillStyle = 'rgba(148,163,184,0.86)';
+      ctx.beginPath(); ctx.arc(cx + Math.cos(a) * 138 * s, cy + Math.sin(a) * 138 * s, (i % 3 === 0 ? 3.5 : 2.2) * s, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (theme === 'sky') {
+    const grad = ctx.createLinearGradient(0, 0, size * 0.4, size);
+    grad.addColorStop(0, '#cfeafe');
+    grad.addColorStop(1, '#f8fcff');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.beginPath(); ctx.arc(cx, cy, 162 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#bae6fd';
+    ctx.lineWidth = 10.4 * s;
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      ctx.fillStyle = 'rgba(56,189,248,0.86)';
+      ctx.beginPath(); ctx.arc(cx + Math.cos(a) * 138 * s, cy + Math.sin(a) * 138 * s, (i % 3 === 0 ? 3.6 : 2.2) * s, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (theme === 'mint') {
+    const grad = ctx.createLinearGradient(0, 0, size * 0.6, size);
+    grad.addColorStop(0, '#ecfdf5');
+    grad.addColorStop(1, '#d0f3e3');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#a7f3d0';
+    ctx.beginPath(); ctx.arc(cx, cy, 160 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.fill();
+    drawTicks('#064e3b', 'rgba(110,175,150,0.62)', '#10b981');
   } else if (theme === 'aurora') {
     ctx.fillStyle = '#0a1222';
     ctx.fillRect(0, 0, size, size);
-
     const g1 = ctx.createRadialGradient(size * 0.28, size * 0.42, 0, size * 0.28, size * 0.42, size * 0.55);
     g1.addColorStop(0, 'rgba(20, 184, 166, 0.65)');
     g1.addColorStop(1, 'rgba(20, 184, 166, 0)');
     ctx.fillStyle = g1;
     ctx.fillRect(0, 0, size, size);
-
     const g2 = ctx.createRadialGradient(size * 0.72, size * 0.62, 0, size * 0.72, size * 0.62, size * 0.55);
     g2.addColorStop(0, 'rgba(129, 140, 248, 0.58)');
     g2.addColorStop(1, 'rgba(129, 140, 248, 0)');
     ctx.fillStyle = g2;
     ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = 'rgba(10, 18, 34, 0.58)';
+    ctx.beginPath(); ctx.arc(cx, cy, 162 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.78)';
+    ctx.lineWidth = 10.4 * s;
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.stroke();
   } else {
     const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, size * 0.62);
-    bg.addColorStop(0, '#1c2432');
-    bg.addColorStop(1, '#0e121a');
+    bg.addColorStop(0, '#1e293b');
+    bg.addColorStop(1, '#0d121c');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#334155';
+    ctx.beginPath(); ctx.arc(cx, cy, 160 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath(); ctx.arc(cx, cy, 156 * s, 0, Math.PI * 2); ctx.fill();
+    drawTicks('#f1f5f9', 'rgba(100,116,139,0.68)', '#38bdf8');
+  }
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-    ctx.lineWidth = Math.max(1, size * 0.003);
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.425, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.345, 0, Math.PI * 2);
-    ctx.stroke();
+  if (!state.show_clock) return;
 
-    for (let i = 0; i < 60; i++) {
-      const a = (i / 60) * Math.PI * 2 - Math.PI / 2;
-      const major = i % 5 === 0;
-      const r0 = size * (major ? 0.362 : 0.384);
-      const r1 = size * 0.408;
-      ctx.strokeStyle = major ? '#38bdf8' : 'rgba(100, 116, 139, 0.55)';
-      ctx.lineWidth = Math.max(1, size * (major ? 0.0055 : 0.0025));
+  // 2. Live clock hands / 60-second sweeping arc (1:1 matching Rust compositor)
+  const now = new Date();
+  const sec = lastTelemetry.second != null ? lastTelemetry.second : now.getSeconds();
+  const min = (lastTelemetry.minute != null ? lastTelemetry.minute : now.getMinutes()) + sec / 60;
+  const hr = ((lastTelemetry.hour != null ? lastTelemetry.hour : now.getHours()) % 12) + min / 60;
+  const clockStr = lastTelemetry.clock && lastTelemetry.clock !== '--:--'
+    ? lastTelemetry.clock
+    : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const clockSecStr = lastTelemetry.clock_sec && lastTelemetry.clock_sec !== '--:--:--'
+    ? lastTelemetry.clock_sec
+    : `${clockStr}:${String(sec).padStart(2, '0')}`;
+  const dateStr = lastTelemetry.date_str && lastTelemetry.date_str !== '---' ? lastTelemetry.date_str : '';
+
+  const secAng = (sec / 60) * Math.PI * 2 - Math.PI / 2;
+  const minAng = (min / 60) * Math.PI * 2 - Math.PI / 2;
+  const hrAng = (hr / 12) * Math.PI * 2 - Math.PI / 2;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (theme === 'glacier' || theme === 'mint' || theme === 'precision') {
+    const palette = theme === 'glacier'
+      ? { hr: '#0f172a', min: '#1e293b', sec: '#f97316', piv: '#ffffff', date: '#475569', dig: '#0284c7', bg: 'rgba(241,245,249,0.92)' }
+      : theme === 'mint'
+      ? { hr: '#064e3b', min: '#0f766e', sec: '#10b981', piv: '#ffffff', date: 'rgba(15,118,110,0.86)', dig: '#059669', bg: 'rgba(236,253,245,0.92)' }
+      : { hr: '#f8fafc', min: '#cbd5e1', sec: '#ef4444', piv: '#0f172a', date: '#94a3b8', dig: '#38bdf8', bg: 'rgba(15,23,42,0.82)' };
+
+    if (dateStr) {
+      ctx.fillStyle = palette.date;
+      ctx.font = `700 ${19 * s}px "JetBrains Mono", Consolas, monospace`;
+      ctx.fillText(dateStr, cx, cy - 72 * s);
+    }
+
+    // Digital HH:MM:SS sub-pill
+    ctx.fillStyle = palette.bg;
+    const pw = 132 * s, ph = 34 * s, rx = 10 * s;
+    const px0 = cx - pw / 2, py0 = cy + 48 * s;
+    ctx.beginPath();
+    ctx.roundRect(px0, py0, pw, ph, rx);
+    ctx.fill();
+    ctx.fillStyle = palette.dig;
+    ctx.font = `700 ${22 * s}px "JetBrains Mono", Consolas, monospace`;
+    ctx.fillText(clockSecStr, cx, py0 + ph / 2 + 1 * s);
+
+    // Hands
+    const drawHand = (ang, tail, len, w, col) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w * s;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.moveTo(cx - Math.cos(ang) * tail * s, cy - Math.sin(ang) * tail * s);
+      ctx.lineTo(cx + Math.cos(ang) * len * s, cy + Math.sin(ang) * len * s);
       ctx.stroke();
+    };
+    drawHand(hrAng, 16, 76, 10.4, palette.hr);
+    drawHand(minAng, 20, 114, 7.2, palette.min);
+    drawHand(secAng, 28, 128, 3.8, palette.sec);
+
+    ctx.fillStyle = palette.sec;
+    ctx.beginPath(); ctx.arc(cx, cy, 8.5 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = palette.piv;
+    ctx.beginPath(); ctx.arc(cx, cy, 3.6 * s, 0, Math.PI * 2); ctx.fill();
+  } else {
+    const palette = theme === 'daylight'
+      ? { ring: '#ef4444', dot: '#dc2626', clk: '#0f172a', sec: '#ef4444', date: '#64748b' }
+      : theme === 'sky'
+      ? { ring: '#0284c7', dot: '#0ea5e9', clk: '#0c4a6e', sec: '#0284c7', date: '#475569' }
+      : { ring: '#22d3ee', dot: '#e0f2fe', clk: '#f8fafc', sec: '#22d3ee', date: '#94a3b8' };
+
+    const sweep = ((sec + 1) / 60) * Math.PI * 2;
+    ctx.strokeStyle = palette.ring;
+    ctx.lineWidth = 10.4 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 156 * s, -Math.PI / 2, -Math.PI / 2 + sweep);
+    ctx.stroke();
+
+    const tipX = cx + Math.cos(secAng) * 156 * s;
+    const tipY = cy + Math.sin(secAng) * 156 * s;
+    ctx.fillStyle = palette.dot;
+    ctx.beginPath(); ctx.arc(tipX, tipY, 9 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(tipX, tipY, 3.8 * s, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = palette.clk;
+    ctx.font = `700 ${80 * s}px "JetBrains Mono", Consolas, monospace`;
+    ctx.fillText(clockStr, cx, cy - 22 * s);
+
+    ctx.fillStyle = palette.sec;
+    ctx.font = `700 ${34 * s}px "JetBrains Mono", Consolas, monospace`;
+    ctx.fillText(`:${String(sec).padStart(2, '0')}`, cx, cy + 44 * s);
+
+    if (dateStr) {
+      ctx.fillStyle = palette.date;
+      ctx.font = `600 ${20 * s}px "JetBrains Mono", Consolas, monospace`;
+      ctx.fillText(dateStr, cx, cy + 84 * s);
     }
   }
 }
@@ -353,7 +489,7 @@ function renderTelemetry(t) {
   setLiveVal(valGpuFreq, t.gpu_freq_mhz != null ? `${t.gpu_freq_mhz}M` : '--M', t.gpu_freq_mhz != null);
 
   // Match HUD theme & layout 1:1 with Rust compositor
-  const isLightHud = state.media_kind === 'builtin' && state.builtin_theme === 'glacier';
+  const isLightHud = state.media_kind === 'builtin' && LIGHT_THEMES.has(state.builtin_theme);
   hudLayer.className = `hud-layer ${isLightHud ? 'light-hud' : 'dark-hud'}`;
 
   const cpuL1 = [];
@@ -399,12 +535,10 @@ function renderTelemetry(t) {
   const showBottomClock = state.show_clock && state.media_kind !== 'builtin';
   const showBottomRam = Boolean(state.show_ram_usage);
 
-  if (state.show_clock && state.media_kind === 'builtin') {
-    hudCenter.style.display = 'flex';
-    hudCenterClock.textContent = t.clock || '--:--';
-    hudCenterDate.textContent = t.date_str || '';
-  } else {
-    hudCenter.style.display = 'none';
+  // Builtin themes render their integrated analog/sweeping-second clock directly on themeCanvas
+  hudCenter.style.display = 'none';
+  if (state.media_kind === 'builtin') {
+    drawBuiltinThemeCanvas(state.builtin_theme);
   }
 
   if (showBottomClock || showBottomRam) {

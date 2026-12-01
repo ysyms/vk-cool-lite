@@ -1,7 +1,8 @@
 use crate::pawnio::{PawnIoAmdSensor, PawnIoStatus};
-use chrono::Local;
+use chrono::{Local, Timelike};
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use nvml_wrapper::Nvml;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -29,6 +30,10 @@ pub struct TelemetrySnapshot {
     pub gpu_freq_mhz: Option<u32>,
     pub ram_usage: u32,
     pub clock: String,
+    pub clock_sec: String,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
     pub date_str: String,
 }
 
@@ -74,6 +79,12 @@ struct PdhFmtCounterValueDouble {
     c_status: u32,
     _pad: u32,
     double_value: f64,
+}
+
+#[repr(C)]
+struct PdhFmtCountervalueItemW {
+    sz_name: *const u16,
+    fmt_value: PdhFmtCounterValueDouble,
 }
 
 #[link(name = "kernel32")]
@@ -168,6 +179,13 @@ extern "system" {
         dw_format: u32,
         lpdw_type: *mut u32,
         p_value: *mut PdhFmtCounterValueDouble,
+    ) -> u32;
+    fn PdhGetFormattedCounterArrayW(
+        h_counter: *mut c_void,
+        dw_format: u32,
+        lpdw_buffer_size: *mut u32,
+        lpdw_item_count: *mut u32,
+        item_buffer: *mut PdhFmtCountervalueItemW,
     ) -> u32;
     fn PdhCloseQuery(h_query: *mut c_void) -> u32;
 }
@@ -405,6 +423,8 @@ pub struct TelemetryCollector {
     cpu_base_mhz: u32,
     pdh_query: *mut c_void,
     pdh_perf_counter: *mut c_void,
+    pdh_gpu_counter: *mut c_void,
+    pdh_gpu_buf: Vec<u8>,
 }
 
 unsafe impl Send for TelemetryCollector {}
@@ -466,18 +486,27 @@ impl TelemetryCollector {
     pub fn new() -> Self {
         let mut pdh_query: *mut c_void = std::ptr::null_mut();
         let mut pdh_perf_counter: *mut c_void = std::ptr::null_mut();
-        let counter_path: Vec<u16> =
+        let mut pdh_gpu_counter: *mut c_void = std::ptr::null_mut();
+        let cpu_counter_path: Vec<u16> =
             "\\Processor Information(_Total)\\% Processor Performance\0"
                 .encode_utf16()
                 .collect();
+        let gpu_counter_path: Vec<u16> = "\\GPU Engine(*)\\Utilization Percentage\0"
+            .encode_utf16()
+            .collect();
         unsafe {
             if PdhOpenQueryW(std::ptr::null(), 0, &mut pdh_query) == 0 && !pdh_query.is_null() {
-                if PdhAddEnglishCounterW(pdh_query, counter_path.as_ptr(), 0, &mut pdh_perf_counter) == 0 {
+                if PdhAddEnglishCounterW(pdh_query, cpu_counter_path.as_ptr(), 0, &mut pdh_perf_counter) != 0 {
+                    pdh_perf_counter = std::ptr::null_mut();
+                }
+                if PdhAddEnglishCounterW(pdh_query, gpu_counter_path.as_ptr(), 0, &mut pdh_gpu_counter) != 0 {
+                    pdh_gpu_counter = std::ptr::null_mut();
+                }
+                if !pdh_perf_counter.is_null() || !pdh_gpu_counter.is_null() {
                     let _ = PdhCollectQueryData(pdh_query);
                 } else {
                     PdhCloseQuery(pdh_query);
                     pdh_query = std::ptr::null_mut();
-                    pdh_perf_counter = std::ptr::null_mut();
                 }
             }
         }
@@ -492,38 +521,119 @@ impl TelemetryCollector {
             cpu_base_mhz: query_cpu_base_mhz(),
             pdh_query,
             pdh_perf_counter,
+            pdh_gpu_counter,
+            pdh_gpu_buf: Vec::new(),
         };
         let _ = c.sample_cpu_usage();
         let _ = c.pawnio.read_cpu_power_w();
         c
     }
 
-    fn sample_cpu_freq_ghz(&self) -> Option<f32> {
-        if self.cpu_base_mhz == 0 {
-            return None;
+    fn collect_pdh(&mut self) -> (Option<f32>, Option<u32>) {
+        if self.pdh_query.is_null() {
+            return (self.fallback_cpu_freq(), None);
         }
-        if !self.pdh_query.is_null() && !self.pdh_perf_counter.is_null() {
-            const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+        let collected = unsafe { PdhCollectQueryData(self.pdh_query) == 0 };
+        if !collected {
+            return (self.fallback_cpu_freq(), None);
+        }
+
+        // 1. CPU frequency via % Processor Performance * nominal base MHz
+        const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+        let mut cpu_freq = self.fallback_cpu_freq();
+        if self.cpu_base_mhz > 0 && !self.pdh_perf_counter.is_null() {
             let mut val = PdhFmtCounterValueDouble {
                 c_status: 0,
                 _pad: 0,
                 double_value: 0.0,
             };
             let ok = unsafe {
-                PdhCollectQueryData(self.pdh_query) == 0
-                    && PdhGetFormattedCounterValue(
-                        self.pdh_perf_counter,
-                        PDH_FMT_DOUBLE,
-                        std::ptr::null_mut(),
-                        &mut val,
-                    ) == 0
+                PdhGetFormattedCounterValue(
+                    self.pdh_perf_counter,
+                    PDH_FMT_DOUBLE,
+                    std::ptr::null_mut(),
+                    &mut val,
+                ) == 0
             };
             if ok && val.double_value > 10.0 && val.double_value < 300.0 {
                 let ghz = (self.cpu_base_mhz as f64 * (val.double_value / 100.0)) / 1000.0;
-                return Some(((ghz * 100.0).round() / 100.0) as f32);
+                cpu_freq = Some(((ghz * 100.0).round() / 100.0) as f32);
             }
         }
-        Some(((self.cpu_base_mhz as f64 / 1000.0 * 100.0).round() / 100.0) as f32)
+
+        // 2. GPU utilization matching Windows Task Manager exact formula:
+        //    Sum utilization per (adapter LUID, engine type), then take max across engines.
+        let mut gpu_pct: Option<u32> = None;
+        if !self.pdh_gpu_counter.is_null() {
+            const PDH_MORE_DATA: u32 = 0x8000_07D2;
+            let mut buf_size = 0u32;
+            let mut item_count = 0u32;
+            let st1 = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    self.pdh_gpu_counter,
+                    PDH_FMT_DOUBLE,
+                    &mut buf_size,
+                    &mut item_count,
+                    std::ptr::null_mut(),
+                )
+            };
+            if (st1 == PDH_MORE_DATA || st1 == 0) && buf_size > 0 && buf_size < 4 * 1024 * 1024 {
+                if self.pdh_gpu_buf.len() < buf_size as usize {
+                    self.pdh_gpu_buf.resize(buf_size as usize, 0);
+                }
+                let mut actual_size = self.pdh_gpu_buf.len() as u32;
+                let mut actual_count = 0u32;
+                let st2 = unsafe {
+                    PdhGetFormattedCounterArrayW(
+                        self.pdh_gpu_counter,
+                        PDH_FMT_DOUBLE,
+                        &mut actual_size,
+                        &mut actual_count,
+                        self.pdh_gpu_buf.as_mut_ptr() as *mut PdhFmtCountervalueItemW,
+                    )
+                };
+                if st2 == 0 && actual_count > 0 {
+                    let items = unsafe {
+                        std::slice::from_raw_parts(
+                            self.pdh_gpu_buf.as_ptr() as *const PdhFmtCountervalueItemW,
+                            actual_count as usize,
+                        )
+                    };
+                    let mut by_engine: HashMap<String, f64> = HashMap::new();
+                    for item in items {
+                        if item.fmt_value.c_status != 0 || item.sz_name.is_null() {
+                            continue;
+                        }
+                        let v = item.fmt_value.double_value;
+                        if !v.is_finite() || v <= 0.0 {
+                            continue;
+                        }
+                        let name = wide_ptr_to_string(item.sz_name);
+                        if let Some(eng_pos) = name.find("engtype_") {
+                            let eng = &name[eng_pos + 8..];
+                            let luid = name
+                                .find("luid_")
+                                .and_then(|p| name[p + 5..].find("_phys_").map(|q| &name[p + 5..p + 5 + q]))
+                                .unwrap_or("0");
+                            let key = format!("{luid}|{eng}");
+                            *by_engine.entry(key).or_insert(0.0) += v;
+                        }
+                    }
+                    let max_val = by_engine.values().copied().fold(0.0_f64, f64::max);
+                    gpu_pct = Some(max_val.round().clamp(0.0, 100.0) as u32);
+                }
+            }
+        }
+
+        (cpu_freq, gpu_pct)
+    }
+
+    fn fallback_cpu_freq(&self) -> Option<f32> {
+        if self.cpu_base_mhz == 0 {
+            None
+        } else {
+            Some(((self.cpu_base_mhz as f64 / 1000.0 * 100.0).round() / 100.0) as f32)
+        }
     }
 
     fn sample_cpu_usage(&mut self) -> u32 {
@@ -587,10 +697,10 @@ impl TelemetryCollector {
         };
 
         let cpu_power_w = self.pawnio.read_cpu_power_w();
-        let cpu_freq_ghz = self.sample_cpu_freq_ghz();
+        let (cpu_freq_ghz, pdh_gpu_usage) = self.collect_pdh();
         let ram_usage = sample_ram_usage();
 
-        let (gpu_temp, gpu_usage, gpu_power_w, gpu_freq_mhz) = if let Some(ref nvml) = self.nvml {
+        let (gpu_temp, nvml_gpu_usage, gpu_power_w, gpu_freq_mhz) = if let Some(ref nvml) = self.nvml {
             if let Ok(dev) = nvml.device_by_index(0) {
                 let t = dev.temperature(TemperatureSensor::Gpu).ok();
                 let u = dev.utilization_rates().ok().map(|r| r.gpu);
@@ -606,9 +716,15 @@ impl TelemetryCollector {
         } else {
             (None, None, None, None)
         };
+        // Prefer Windows PDH GPU Engine utilization (matches Task Manager & avoids NVML low-clock inflation)
+        let gpu_usage = pdh_gpu_usage.or(nvml_gpu_usage);
 
         let now = Local::now();
         let clock = now.format("%H:%M").to_string();
+        let clock_sec = now.format("%H:%M:%S").to_string();
+        let hour = now.hour();
+        let minute = now.minute();
+        let second = now.second();
         let date_str = now.format("%m/%d %a").to_string().to_uppercase();
 
         TelemetrySnapshot {
@@ -624,6 +740,10 @@ impl TelemetryCollector {
             gpu_freq_mhz,
             ram_usage,
             clock,
+            clock_sec,
+            hour,
+            minute,
+            second,
             date_str,
         }
     }
@@ -711,6 +831,19 @@ fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
         UnmapViewOfFile(full_ptr);
         CloseHandle(handle);
         (best_temp, None)
+    }
+}
+
+fn wide_ptr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    unsafe {
+        while len < 512 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
     }
 }
 

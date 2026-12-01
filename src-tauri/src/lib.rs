@@ -152,9 +152,15 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 cfg.fps == 0 || cfg.media_kind == MediaKind::Image || cfg.media_kind == MediaKind::Builtin;
 
             if is_static_mode {
+                let sec_key = if cfg.media_kind == MediaKind::Builtin && cfg.show_clock {
+                    telem.second
+                } else {
+                    0
+                };
                 let sig = format!(
-                    "{}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                     telem.clock,
+                    sec_key,
                     telem.date_str,
                     telem.cpu_temp,
                     telem.cpu_usage,

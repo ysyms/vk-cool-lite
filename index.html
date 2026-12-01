@@ -474,18 +474,18 @@
       color: var(--muted);
     }
 
-    /* Builtin Theme Picker */
+    /* Builtin Theme Picker (3x2 compact grid: 4 bright light + 2 dark) */
     .theme-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
+      gap: 6px;
     }
     .theme-btn {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 8px 10px;
-      border-radius: 10px;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       background: var(--subtle);
       cursor: pointer;
@@ -501,15 +501,18 @@
       background: var(--accent-soft);
     }
     .swatch {
-      width: 22px;
-      height: 22px;
+      width: 20px;
+      height: 20px;
       border-radius: 6px;
       flex-shrink: 0;
-      border: 1px solid rgba(15, 23, 42, 0.12);
+      border: 1px solid rgba(15, 23, 42, 0.14);
     }
-    .swatch.glacier { background: linear-gradient(135deg, #f8fbff, #cfe6fa); }
+    .swatch.glacier { background: linear-gradient(135deg, #ffffff 45%, #bae6fd 100%); }
+    .swatch.daylight { background: linear-gradient(135deg, #fdfcf8 60%, #fecaca 100%); }
+    .swatch.sky { background: linear-gradient(135deg, #e0f2fe, #38bdf8); }
+    .swatch.mint { background: linear-gradient(135deg, #ecfdf5, #6ee7b7); }
     .swatch.aurora { background: linear-gradient(135deg, #0b1222, #14b8a6 55%, #818cf8); }
-    .swatch.precision { background: radial-gradient(circle, #1e293b 30%, #0f172a 100%); }
+    .swatch.precision { background: radial-gradient(circle, #1e293b 35%, #0f172a 100%); }
 
     .theme-meta {
       display: flex;
@@ -797,22 +800,43 @@
             <button class="theme-btn active" data-theme="glacier">
               <span class="swatch glacier"></span>
               <span class="theme-meta">
-                <span class="theme-name">冰川白昼</span>
-                <span class="theme-desc">浅色纯净</span>
+                <span class="theme-name">冰川指针</span>
+                <span class="theme-desc">亮白 · 橙秒针</span>
+              </span>
+            </button>
+            <button class="theme-btn" data-theme="daylight">
+              <span class="swatch daylight"></span>
+              <span class="theme-meta">
+                <span class="theme-name">晨曦极简</span>
+                <span class="theme-desc">暖白 · 红扫秒</span>
+              </span>
+            </button>
+            <button class="theme-btn" data-theme="sky">
+              <span class="swatch sky"></span>
+              <span class="theme-meta">
+                <span class="theme-name">晴空仪表</span>
+                <span class="theme-desc">天蓝 · 亮环秒</span>
+              </span>
+            </button>
+            <button class="theme-btn" data-theme="mint">
+              <span class="swatch mint"></span>
+              <span class="theme-meta">
+                <span class="theme-name">薄荷青瓷</span>
+                <span class="theme-desc">清新 · 绿秒针</span>
               </span>
             </button>
             <button class="theme-btn" data-theme="aurora">
               <span class="swatch aurora"></span>
               <span class="theme-meta">
-                <span class="theme-name">极光丝绸</span>
-                <span class="theme-desc">柔和光带</span>
+                <span class="theme-name">极光扫秒</span>
+                <span class="theme-desc">深蓝 · 霓虹环</span>
               </span>
             </button>
             <button class="theme-btn" data-theme="precision">
               <span class="swatch precision"></span>
               <span class="theme-meta">
-                <span class="theme-name">精密表盘</span>
-                <span class="theme-desc">深灰刻度</span>
+                <span class="theme-name">机械表盘</span>
+                <span class="theme-desc">深灰 · 红秒针</span>
               </span>
             </button>
           </div>
