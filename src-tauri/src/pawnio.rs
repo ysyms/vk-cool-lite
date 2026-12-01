@@ -12,6 +12,8 @@ const FN_NAME_LENGTH: usize = 32;
 
 const F17H_M01H_THM_TCON_CUR_TMP: u32 = 0x0005_9800;
 const F17H_TEMP_RANGE_SEL_MASK: u32 = 0x0008_0000;
+const MSR_AMD_RAPL_PWR_UNIT: u32 = 0xC001_0299;
+const MSR_AMD_PKG_ENERGY_STAT: u32 = 0xC001_029B;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -73,6 +75,9 @@ pub struct PawnIoAmdSensor {
     handle: *mut c_void,
     status: PawnIoStatus,
     last_retry: Instant,
+    energy_unit_joules: Option<f64>,
+    prev_pkg_energy: Option<(u32, Instant)>,
+    last_pkg_watts: Option<u32>,
 }
 
 unsafe impl Send for PawnIoAmdSensor {}
@@ -83,6 +88,9 @@ impl PawnIoAmdSensor {
             handle: INVALID_HANDLE_VALUE,
             status: PawnIoStatus::NotInstalled,
             last_retry: Instant::now() - Duration::from_secs(10),
+            energy_unit_joules: None,
+            prev_pkg_energy: None,
+            last_pkg_watts: None,
         };
         s.try_init();
         s
@@ -193,6 +201,80 @@ impl PawnIoAmdSensor {
 
         let val = u64::from_le_bytes(out_buf);
         Some((val & 0xFFFF_FFFF) as u32)
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        if self.status != PawnIoStatus::Ready {
+            if self.last_retry.elapsed() >= Duration::from_secs(3) {
+                self.try_init();
+            }
+            if self.status != PawnIoStatus::Ready {
+                return None;
+            }
+        }
+
+        let mut in_buf = [0u8; FN_NAME_LENGTH + 8];
+        let fn_name = b"ioctl_read_msr";
+        in_buf[..fn_name.len()].copy_from_slice(fn_name);
+        in_buf[FN_NAME_LENGTH..FN_NAME_LENGTH + 8].copy_from_slice(&(msr as u64).to_le_bytes());
+
+        let mut out_buf = [0u8; 8];
+        let mut bytes_returned = 0u32;
+
+        let ok = unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_PIO_EXECUTE_FN,
+                in_buf.as_ptr(),
+                in_buf.len() as u32,
+                out_buf.as_mut_ptr(),
+                out_buf.len() as u32,
+                &mut bytes_returned,
+                ptr::null_mut(),
+            )
+        };
+
+        if ok == 0 || bytes_returned < 8 {
+            return None;
+        }
+        Some(u64::from_le_bytes(out_buf))
+    }
+
+    /// Read AMD Ryzen (Zen 1 ~ Zen 5 / 9800X3D) package power in Watts via RAPL MSRs (0xC0010299 / 0xC001029B).
+    pub fn read_cpu_power_w(&mut self) -> Option<u32> {
+        let unit = match self.energy_unit_joules {
+            Some(u) => u,
+            None => {
+                let raw = self.read_msr(MSR_AMD_RAPL_PWR_UNIT)?;
+                let esu = ((raw >> 8) & 0x1F) as i32;
+                if esu == 0 || esu > 28 {
+                    return None;
+                }
+                let u = 0.5_f64.powi(esu);
+                self.energy_unit_joules = Some(u);
+                u
+            }
+        };
+
+        let raw_energy = self.read_msr(MSR_AMD_PKG_ENERGY_STAT)?;
+        let cur = (raw_energy & 0xFFFF_FFFF) as u32;
+        let now = Instant::now();
+
+        if let Some((prev, prev_t)) = self.prev_pkg_energy {
+            let dt = now.duration_since(prev_t).as_secs_f64();
+            if dt >= 0.2 {
+                let delta = cur.wrapping_sub(prev) as f64;
+                let watts = (delta * unit) / dt;
+                self.prev_pkg_energy = Some((cur, now));
+                if (1.0..500.0).contains(&watts) {
+                    self.last_pkg_watts = Some(watts.round() as u32);
+                }
+            }
+        } else {
+            self.prev_pkg_energy = Some((cur, now));
+        }
+
+        self.last_pkg_watts
     }
 
     /// Read AMD Ryzen (Zen 1 ~ Zen 5 / 9800X3D) package Tctl/Tdie temperature via SMN 0x00059800.

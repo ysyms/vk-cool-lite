@@ -12,17 +12,27 @@ const state = {
   swap_rb: false,
   show_cpu_temp: true,
   show_cpu_usage: true,
+  show_cpu_power: false,
+  show_cpu_freq: false,
   show_gpu_temp: true,
   show_gpu_usage: false,
+  show_gpu_power: false,
+  show_gpu_freq: false,
+  show_ram_usage: false,
   show_clock: true,
 };
 
 let lastTelemetry = {
   cpu_usage: 0,
   cpu_temp: null,
+  cpu_power_w: null,
+  cpu_freq_ghz: null,
   cpu_temp_note: null,
   gpu_temp: null,
   gpu_usage: null,
+  gpu_power_w: null,
+  gpu_freq_mhz: null,
+  ram_usage: 0,
   clock: '--:--',
   date_str: '---',
 };
@@ -46,12 +56,17 @@ const previewImg = document.getElementById('preview-img');
 
 const hudLayer = document.getElementById('hud-layer');
 const hudCpu = document.getElementById('hud-cpu');
+const hudCpuL1 = document.getElementById('hud-cpu-l1');
+const hudCpuL2 = document.getElementById('hud-cpu-l2');
 const hudGpu = document.getElementById('hud-gpu');
+const hudGpuL1 = document.getElementById('hud-gpu-l1');
+const hudGpuL2 = document.getElementById('hud-gpu-l2');
 const hudCenter = document.getElementById('hud-center');
 const hudCenterClock = document.getElementById('hud-center-clock');
 const hudCenterDate = document.getElementById('hud-center-date');
 const hudBottom = document.getElementById('hud-bottom');
 const hudBottomClock = document.getElementById('hud-bottom-clock');
+const hudBottomRam = document.getElementById('hud-bottom-ram');
 
 const brightnessRange = document.getElementById('brightness-range');
 const brightnessVal = document.getElementById('brightness-val');
@@ -66,14 +81,24 @@ const adminBtn = document.getElementById('admin-btn');
 const valClock = document.getElementById('val-clock');
 const valCpuUsage = document.getElementById('val-cpu-usage');
 const valCpuTemp = document.getElementById('val-cpu-temp');
+const valCpuPower = document.getElementById('val-cpu-power');
+const valCpuFreq = document.getElementById('val-cpu-freq');
 const valGpuTemp = document.getElementById('val-gpu-temp');
 const valGpuUsage = document.getElementById('val-gpu-usage');
+const valGpuPower = document.getElementById('val-gpu-power');
+const valGpuFreq = document.getElementById('val-gpu-freq');
+const valRamUsage = document.getElementById('val-ram-usage');
 
 const swClock = document.getElementById('sw-clock');
 const swCpuUsage = document.getElementById('sw-cpu-usage');
 const swCpuTemp = document.getElementById('sw-cpu-temp');
+const swCpuPower = document.getElementById('sw-cpu-power');
+const swCpuFreq = document.getElementById('sw-cpu-freq');
 const swGpuTemp = document.getElementById('sw-gpu-temp');
 const swGpuUsage = document.getElementById('sw-gpu-usage');
+const swGpuPower = document.getElementById('sw-gpu-power');
+const swGpuFreq = document.getElementById('sw-gpu-freq');
+const swRamUsage = document.getElementById('sw-ram-usage');
 const swSwapRb = document.getElementById('sw-swap-rb');
 
 function detectKindByExt(path) {
@@ -289,63 +314,106 @@ function updatePreviewMedia() {
   }
 }
 
+function setLiveVal(el, text, ok) {
+  el.textContent = text;
+  el.className = ok ? 'live-val' : 'live-val muted';
+}
+
 function renderTelemetry(t) {
   lastTelemetry = t;
   valClock.textContent = t.clock || '--:--';
   valCpuUsage.textContent = `${t.cpu_usage}%`;
+  valRamUsage.textContent = `${t.ram_usage ?? 0}%`;
+
   if (t.cpu_temp != null) {
-    valCpuTemp.textContent = `${t.cpu_temp}°C`;
-    valCpuTemp.className = 'live-val';
+    setLiveVal(valCpuTemp, `${t.cpu_temp}°C`, true);
     adminBtn.style.display = 'none';
   } else {
-    valCpuTemp.textContent = '--°C';
-    valCpuTemp.className = 'live-val muted';
+    setLiveVal(valCpuTemp, '--°C', false);
     if (t.cpu_temp_action === 'install_pawnio') {
-      adminBtn.textContent = '安装驱动';
-      adminBtn.title = '一键安装内置的微软签名 PawnIO 驱动以直读 CPU 温度';
+      adminBtn.textContent = '装驱动';
+      adminBtn.title = '一键安装内置的微软签名 PawnIO 驱动以直读 CPU 温度与功耗';
       adminBtn.dataset.action = 'install_pawnio';
       adminBtn.style.display = 'inline-block';
     } else if (t.cpu_temp_action === 'relaunch_admin') {
-      adminBtn.textContent = '提权启用';
-      adminBtn.title = '以管理员身份重启以读取 CPU 温度传感器';
+      adminBtn.textContent = '提权';
+      adminBtn.title = '以管理员身份重启以读取 CPU 温度与功耗传感器';
       adminBtn.dataset.action = 'relaunch_admin';
       adminBtn.style.display = 'inline-block';
     } else {
       adminBtn.style.display = 'none';
     }
   }
-  valGpuTemp.textContent = t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C';
-  valGpuUsage.textContent = t.gpu_usage != null ? `${t.gpu_usage}%` : '--%';
 
-  // Match HUD theme & layout with Rust compositor
+  setLiveVal(valCpuPower, t.cpu_power_w != null ? `${t.cpu_power_w}W` : '--W', t.cpu_power_w != null);
+  setLiveVal(valCpuFreq, t.cpu_freq_ghz != null ? `${t.cpu_freq_ghz.toFixed(2)}G` : '--G', t.cpu_freq_ghz != null);
+  setLiveVal(valGpuTemp, t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C', t.gpu_temp != null);
+  setLiveVal(valGpuUsage, t.gpu_usage != null ? `${t.gpu_usage}%` : '--%', t.gpu_usage != null);
+  setLiveVal(valGpuPower, t.gpu_power_w != null ? `${t.gpu_power_w}W` : '--W', t.gpu_power_w != null);
+  setLiveVal(valGpuFreq, t.gpu_freq_mhz != null ? `${t.gpu_freq_mhz}M` : '--M', t.gpu_freq_mhz != null);
+
+  // Match HUD theme & layout 1:1 with Rust compositor
   const isLightHud = state.media_kind === 'builtin' && state.builtin_theme === 'glacier';
   hudLayer.className = `hud-layer ${isLightHud ? 'light-hud' : 'dark-hud'}`;
 
-  const cpuParts = [];
-  if (state.show_cpu_temp) cpuParts.push(t.cpu_temp != null ? `${t.cpu_temp}°C` : '--°C');
-  if (state.show_cpu_usage) cpuParts.push(`${t.cpu_usage}%`);
-  hudCpu.style.display = cpuParts.length ? 'block' : 'none';
-  hudCpu.textContent = `CPU ${cpuParts.join(' · ')}`;
+  const cpuL1 = [];
+  if (state.show_cpu_temp) cpuL1.push(t.cpu_temp != null ? `${t.cpu_temp}°C` : '--°C');
+  if (state.show_cpu_usage) cpuL1.push(`${t.cpu_usage}%`);
+  const cpuL2 = [];
+  if (state.show_cpu_power) cpuL2.push(t.cpu_power_w != null ? `${t.cpu_power_w}W` : '--W');
+  if (state.show_cpu_freq) cpuL2.push(t.cpu_freq_ghz != null ? `${t.cpu_freq_ghz.toFixed(2)}G` : '--G');
 
-  const gpuParts = [];
-  if (state.show_gpu_temp) gpuParts.push(t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C');
-  if (state.show_gpu_usage) gpuParts.push(t.gpu_usage != null ? `${t.gpu_usage}%` : '--%');
-  hudGpu.style.display = gpuParts.length ? 'block' : 'none';
-  hudGpu.textContent = `GPU ${gpuParts.join(' · ')}`;
+  if (cpuL1.length && cpuL2.length) {
+    hudCpu.style.display = 'flex';
+    hudCpuL1.textContent = `CPU ${cpuL1.join(' · ')}`;
+    hudCpuL2.textContent = cpuL2.join(' · ');
+    hudCpuL2.style.display = 'block';
+  } else if (cpuL1.length || cpuL2.length) {
+    hudCpu.style.display = 'flex';
+    hudCpuL1.textContent = `CPU ${(cpuL1.length ? cpuL1 : cpuL2).join(' · ')}`;
+    hudCpuL2.style.display = 'none';
+  } else {
+    hudCpu.style.display = 'none';
+  }
 
-  if (state.show_clock) {
-    if (state.media_kind === 'builtin') {
-      hudCenter.style.display = 'flex';
-      hudBottom.style.display = 'none';
-      hudCenterClock.textContent = t.clock || '--:--';
-      hudCenterDate.textContent = t.date_str || '';
-    } else {
-      hudCenter.style.display = 'none';
-      hudBottom.style.display = 'flex';
-      hudBottomClock.textContent = t.clock || '--:--';
-    }
+  const gpuL1 = [];
+  if (state.show_gpu_temp) gpuL1.push(t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C');
+  if (state.show_gpu_usage) gpuL1.push(t.gpu_usage != null ? `${t.gpu_usage}%` : '--%');
+  const gpuL2 = [];
+  if (state.show_gpu_power) gpuL2.push(t.gpu_power_w != null ? `${t.gpu_power_w}W` : '--W');
+  if (state.show_gpu_freq) gpuL2.push(t.gpu_freq_mhz != null ? `${t.gpu_freq_mhz}M` : '--M');
+
+  if (gpuL1.length && gpuL2.length) {
+    hudGpu.style.display = 'flex';
+    hudGpuL1.textContent = `GPU ${gpuL1.join(' · ')}`;
+    hudGpuL2.textContent = gpuL2.join(' · ');
+    hudGpuL2.style.display = 'block';
+  } else if (gpuL1.length || gpuL2.length) {
+    hudGpu.style.display = 'flex';
+    hudGpuL1.textContent = `GPU ${(gpuL1.length ? gpuL1 : gpuL2).join(' · ')}`;
+    hudGpuL2.style.display = 'none';
+  } else {
+    hudGpu.style.display = 'none';
+  }
+
+  const showBottomClock = state.show_clock && state.media_kind !== 'builtin';
+  const showBottomRam = Boolean(state.show_ram_usage);
+
+  if (state.show_clock && state.media_kind === 'builtin') {
+    hudCenter.style.display = 'flex';
+    hudCenterClock.textContent = t.clock || '--:--';
+    hudCenterDate.textContent = t.date_str || '';
   } else {
     hudCenter.style.display = 'none';
+  }
+
+  if (showBottomClock || showBottomRam) {
+    hudBottom.style.display = 'flex';
+    hudBottomClock.style.display = showBottomClock ? 'block' : 'none';
+    if (showBottomClock) hudBottomClock.textContent = t.clock || '--:--';
+    hudBottomRam.style.display = showBottomRam ? 'block' : 'none';
+    if (showBottomRam) hudBottomRam.textContent = `RAM ${t.ram_usage ?? 0}%`;
+  } else {
     hudBottom.style.display = 'none';
   }
 }
@@ -373,8 +441,13 @@ function syncUi() {
   swClock.checked = state.show_clock;
   swCpuUsage.checked = state.show_cpu_usage;
   swCpuTemp.checked = state.show_cpu_temp;
+  swCpuPower.checked = Boolean(state.show_cpu_power);
+  swCpuFreq.checked = Boolean(state.show_cpu_freq);
   swGpuTemp.checked = state.show_gpu_temp;
   swGpuUsage.checked = state.show_gpu_usage;
+  swGpuPower.checked = Boolean(state.show_gpu_power);
+  swGpuFreq.checked = Boolean(state.show_gpu_freq);
+  swRamUsage.checked = Boolean(state.show_ram_usage);
   swSwapRb.checked = state.swap_rb;
 
   document.querySelectorAll('#fps-seg .seg-btn').forEach((btn) => {
@@ -480,8 +553,13 @@ pushToggle.addEventListener('change', () => {
   [swClock, 'show_clock'],
   [swCpuUsage, 'show_cpu_usage'],
   [swCpuTemp, 'show_cpu_temp'],
+  [swCpuPower, 'show_cpu_power'],
+  [swCpuFreq, 'show_cpu_freq'],
   [swGpuTemp, 'show_gpu_temp'],
   [swGpuUsage, 'show_gpu_usage'],
+  [swGpuPower, 'show_gpu_power'],
+  [swGpuFreq, 'show_gpu_freq'],
+  [swRamUsage, 'show_ram_usage'],
   [swSwapRb, 'swap_rb'],
 ].forEach(([el, key]) => {
   el.addEventListener('change', () => {

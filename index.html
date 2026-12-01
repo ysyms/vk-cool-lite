@@ -272,14 +272,23 @@
     }
 
     .hud-pill {
-      padding: 1.7cqmin 3.6cqmin;
+      padding: 1.7cqmin 3.4cqmin;
       border-radius: 3.2cqmin;
       font-family: var(--mono);
-      font-size: 3.9cqmin;
+      font-size: 3.7cqmin;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.7cqmin;
+      line-height: 1.15;
       transition: background 0.15s, color 0.15s;
+    }
+    .hud-pill-sub {
+      font-size: 3.2cqmin;
+      font-weight: 600;
     }
     .hud-layer.dark-hud .hud-pill {
       background: rgba(10, 15, 26, 0.82);
@@ -287,6 +296,8 @@
     }
     .hud-layer.dark-hud .hud-pill.cpu { color: #38bdf8; }
     .hud-layer.dark-hud .hud-pill.gpu { color: #34d399; }
+    .hud-layer.dark-hud .hud-pill.ram { color: #a78bfa; }
+    .hud-layer.dark-hud .hud-pill-sub { color: #cbd5e1; }
 
     .hud-layer.light-hud .hud-pill {
       background: rgba(255, 255, 255, 0.9);
@@ -295,6 +306,8 @@
     }
     .hud-layer.light-hud .hud-pill.cpu { color: #0284c7; }
     .hud-layer.light-hud .hud-pill.gpu { color: #059669; }
+    .hud-layer.light-hud .hud-pill.ram { color: #6366f1; }
+    .hud-layer.light-hud .hud-pill-sub { color: #334155; }
 
     .hud-center {
       display: flex;
@@ -326,18 +339,40 @@
     .hud-bottom {
       display: flex;
       justify-content: center;
+      align-items: center;
+      gap: 2.5cqmin;
     }
     .hud-bottom-clock {
-      padding: 2cqmin 6cqmin;
-      border-radius: 4cqmin;
+      padding: 1.8cqmin 5.2cqmin;
+      border-radius: 3.8cqmin;
       font-family: var(--mono);
-      font-size: 8.6cqmin;
+      font-size: 8.2cqmin;
       font-weight: 700;
       letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums;
       background: rgba(10, 15, 26, 0.82);
       color: #f8fafc;
       border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .hud-bottom-ram {
+      padding: 1.8cqmin 3.8cqmin;
+      border-radius: 3.6cqmin;
+      font-family: var(--mono);
+      font-size: 4.4cqmin;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .hud-layer.dark-hud .hud-bottom-ram {
+      background: rgba(10, 15, 26, 0.82);
+      color: #a78bfa;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .hud-layer.light-hud .hud-bottom-ram {
+      background: rgba(255, 255, 255, 0.9);
+      color: #6366f1;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
     }
 
     /* Output controls */
@@ -541,43 +576,54 @@
       flex-shrink: 0;
     }
 
-    /* Telemetry switches */
+    /* Telemetry switches (compact 2-column grid — zero scrollbar even with 11 toggles) */
     .telemetry-card {
       flex: 1;
       min-height: 0;
       justify-content: flex-start;
+      gap: 10px;
     }
-    .toggle-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-top: 2px;
+    .toggle-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 12px;
     }
     .t-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 5px 8px;
+      padding: 4px 7px;
       border-radius: 8px;
       transition: background 0.12s ease;
+      gap: 6px;
     }
     .t-row:hover { background: var(--subtle); }
+    .t-row.full-row {
+      grid-column: 1 / -1;
+      margin-top: 2px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      border-radius: 0 0 8px 8px;
+    }
     .t-name {
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
       color: var(--text);
+      white-space: nowrap;
     }
     .t-right {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 7px;
+      flex-shrink: 0;
     }
     .live-val {
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       color: var(--text-secondary);
+      white-space: nowrap;
     }
     .live-val.muted { color: var(--muted); font-weight: 400; }
 
@@ -690,15 +736,22 @@
 
               <div class="hud-layer light-hud" id="hud-layer">
                 <div class="hud-top">
-                  <div class="hud-pill cpu" id="hud-cpu">CPU --</div>
-                  <div class="hud-pill gpu" id="hud-gpu">GPU --</div>
+                  <div class="hud-pill cpu" id="hud-cpu">
+                    <span id="hud-cpu-l1">CPU --</span>
+                    <span class="hud-pill-sub" id="hud-cpu-l2" style="display:none"></span>
+                  </div>
+                  <div class="hud-pill gpu" id="hud-gpu">
+                    <span id="hud-gpu-l1">GPU --</span>
+                    <span class="hud-pill-sub" id="hud-gpu-l2" style="display:none"></span>
+                  </div>
                 </div>
                 <div class="hud-center" id="hud-center">
                   <div class="hud-center-clock" id="hud-center-clock">--:--</div>
                   <div class="hud-center-date" id="hud-center-date">---</div>
                 </div>
                 <div class="hud-bottom" id="hud-bottom" style="display:none">
-                  <div class="hud-bottom-clock" id="hud-bottom-clock">--:--</div>
+                  <div class="hud-bottom-clock" id="hud-bottom-clock" style="display:none">--:--</div>
+                  <div class="hud-bottom-ram" id="hud-bottom-ram" style="display:none">RAM --%</div>
                 </div>
               </div>
             </div>
@@ -776,28 +829,14 @@
         <div class="card telemetry-card">
           <div class="card-title">
             <span>信息监控叠加</span>
-            <span class="card-sub">实时同步</span>
+            <span class="card-sub">原生直读 · 实时同步</span>
           </div>
-          <div class="toggle-list">
-            <div class="t-row">
-              <span class="t-name">时钟与日期</span>
-              <div class="t-right">
-                <span class="live-val" id="val-clock">--:--</span>
-                <label class="switch"><input type="checkbox" id="sw-clock" checked /><span class="slider"></span></label>
-              </div>
-            </div>
-            <div class="t-row">
-              <span class="t-name">CPU 占用率</span>
-              <div class="t-right">
-                <span class="live-val" id="val-cpu-usage">--%</span>
-                <label class="switch"><input type="checkbox" id="sw-cpu-usage" checked /><span class="slider"></span></label>
-              </div>
-            </div>
+          <div class="toggle-grid">
             <div class="t-row">
               <span class="t-name">CPU 温度</span>
               <div class="t-right">
                 <span class="live-val muted" id="val-cpu-temp">--°C</span>
-                <button class="btn-mini" id="admin-btn" style="display:none" title="以管理员重启以读取 HWiNFO 共享内存">提权启用</button>
+                <button class="btn-mini" id="admin-btn" style="display:none" title="以管理员重启以读取 CPU 温度与功耗">提权</button>
                 <label class="switch"><input type="checkbox" id="sw-cpu-temp" checked /><span class="slider"></span></label>
               </div>
             </div>
@@ -808,14 +847,68 @@
                 <label class="switch"><input type="checkbox" id="sw-gpu-temp" checked /><span class="slider"></span></label>
               </div>
             </div>
+
             <div class="t-row">
-              <span class="t-name">GPU 占用率</span>
+              <span class="t-name">CPU 占用</span>
+              <div class="t-right">
+                <span class="live-val" id="val-cpu-usage">--%</span>
+                <label class="switch"><input type="checkbox" id="sw-cpu-usage" checked /><span class="slider"></span></label>
+              </div>
+            </div>
+            <div class="t-row">
+              <span class="t-name">GPU 占用</span>
               <div class="t-right">
                 <span class="live-val" id="val-gpu-usage">--%</span>
                 <label class="switch"><input type="checkbox" id="sw-gpu-usage" /><span class="slider"></span></label>
               </div>
             </div>
+
             <div class="t-row">
+              <span class="t-name">CPU 功耗</span>
+              <div class="t-right">
+                <span class="live-val muted" id="val-cpu-power">--W</span>
+                <label class="switch"><input type="checkbox" id="sw-cpu-power" /><span class="slider"></span></label>
+              </div>
+            </div>
+            <div class="t-row">
+              <span class="t-name">GPU 功耗</span>
+              <div class="t-right">
+                <span class="live-val muted" id="val-gpu-power">--W</span>
+                <label class="switch"><input type="checkbox" id="sw-gpu-power" /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="t-row">
+              <span class="t-name">CPU 频率</span>
+              <div class="t-right">
+                <span class="live-val muted" id="val-cpu-freq">--G</span>
+                <label class="switch"><input type="checkbox" id="sw-cpu-freq" /><span class="slider"></span></label>
+              </div>
+            </div>
+            <div class="t-row">
+              <span class="t-name">GPU 频率</span>
+              <div class="t-right">
+                <span class="live-val muted" id="val-gpu-freq">--M</span>
+                <label class="switch"><input type="checkbox" id="sw-gpu-freq" /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="t-row">
+              <span class="t-name">内存占用</span>
+              <div class="t-right">
+                <span class="live-val" id="val-ram-usage">--%</span>
+                <label class="switch"><input type="checkbox" id="sw-ram-usage" /><span class="slider"></span></label>
+              </div>
+            </div>
+            <div class="t-row">
+              <span class="t-name">时钟日期</span>
+              <div class="t-right">
+                <span class="live-val" id="val-clock">--:--</span>
+                <label class="switch"><input type="checkbox" id="sw-clock" checked /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="t-row full-row">
               <span class="t-name">红蓝通道校准 (RGB / BGR)</span>
               <div class="t-right">
                 <label class="switch"><input type="checkbox" id="sw-swap-rb" /><span class="slider"></span></label>

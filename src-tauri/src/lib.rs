@@ -153,21 +153,31 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
 
             if is_static_mode {
                 let sig = format!(
-                    "{}|{}|{:?}|{}|{:?}|{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}",
+                    "{}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                     telem.clock,
                     telem.date_str,
                     telem.cpu_temp,
                     telem.cpu_usage,
+                    telem.cpu_power_w,
+                    telem.cpu_freq_ghz,
                     telem.gpu_temp,
                     telem.gpu_usage,
+                    telem.gpu_power_w,
+                    telem.gpu_freq_mhz,
+                    telem.ram_usage,
                     cfg.brightness,
                     cfg.swap_rb,
                     cfg.builtin_theme,
                     cfg.show_clock,
                     cfg.show_cpu_temp,
                     cfg.show_cpu_usage,
+                    cfg.show_cpu_power,
+                    cfg.show_cpu_freq,
                     cfg.show_gpu_temp,
-                    cfg.show_gpu_usage
+                    cfg.show_gpu_usage,
+                    cfg.show_gpu_power,
+                    cfg.show_gpu_freq,
+                    cfg.show_ram_usage
                 );
                 if dirty || sig != last_static_sig {
                     let mut comp = engine.compositor.lock();

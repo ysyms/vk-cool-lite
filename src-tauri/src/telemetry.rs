@@ -1,6 +1,6 @@
 use crate::pawnio::{PawnIoAmdSensor, PawnIoStatus};
 use chrono::Local;
-use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use nvml_wrapper::Nvml;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -19,10 +19,15 @@ struct SecurityAttributes {
 pub struct TelemetrySnapshot {
     pub cpu_usage: u32,
     pub cpu_temp: Option<u32>,
+    pub cpu_power_w: Option<u32>,
+    pub cpu_freq_ghz: Option<f32>,
     pub cpu_temp_note: Option<String>,
     pub cpu_temp_action: Option<String>, // "install_pawnio" | "relaunch_admin"
     pub gpu_temp: Option<u32>,
     pub gpu_usage: Option<u32>,
+    pub gpu_power_w: Option<u32>,
+    pub gpu_freq_mhz: Option<u32>,
+    pub ram_usage: u32,
     pub clock: String,
     pub date_str: String,
 }
@@ -40,8 +45,40 @@ impl FileTime {
     }
 }
 
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProcessorPowerInformation {
+    number: u32,
+    max_mhz: u32,
+    current_mhz: u32,
+    mhz_limit: u32,
+    max_idle_state: u32,
+    current_idle_state: u32,
+}
+
+#[repr(C)]
+struct PdhFmtCounterValueDouble {
+    c_status: u32,
+    _pad: u32,
+    double_value: f64,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
     fn GetSystemTimes(
         lp_idle_time: *mut FileTime,
         lp_kernel_time: *mut FileTime,
@@ -103,6 +140,36 @@ extern "system" {
         cy: i32,
         u_flags: u32,
     ) -> i32;
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn CallNtPowerInformation(
+        information_level: i32,
+        input_buffer: *const c_void,
+        input_buffer_length: u32,
+        output_buffer: *mut c_void,
+        output_buffer_length: u32,
+    ) -> i32;
+}
+
+#[link(name = "pdh")]
+extern "system" {
+    fn PdhOpenQueryW(sz_data_source: *const u16, dw_user_data: usize, ph_query: *mut *mut c_void) -> u32;
+    fn PdhAddEnglishCounterW(
+        h_query: *mut c_void,
+        sz_full_counter_path: *const u16,
+        dw_user_data: usize,
+        ph_counter: *mut *mut c_void,
+    ) -> u32;
+    fn PdhCollectQueryData(h_query: *mut c_void) -> u32;
+    fn PdhGetFormattedCounterValue(
+        h_counter: *mut c_void,
+        dw_format: u32,
+        lpdw_type: *mut u32,
+        p_value: *mut PdhFmtCounterValueDouble,
+    ) -> u32;
+    fn PdhCloseQuery(h_query: *mut c_void) -> u32;
 }
 
 #[link(name = "shell32")]
@@ -335,10 +402,86 @@ pub struct TelemetryCollector {
     has_prev: bool,
     nvml: Option<Nvml>,
     pawnio: PawnIoAmdSensor,
+    cpu_base_mhz: u32,
+    pdh_query: *mut c_void,
+    pdh_perf_counter: *mut c_void,
+}
+
+unsafe impl Send for TelemetryCollector {}
+
+impl Drop for TelemetryCollector {
+    fn drop(&mut self) {
+        if !self.pdh_query.is_null() {
+            unsafe {
+                PdhCloseQuery(self.pdh_query);
+            }
+            self.pdh_query = std::ptr::null_mut();
+        }
+    }
+}
+
+fn query_cpu_base_mhz() -> u32 {
+    let n_cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(16)
+        .clamp(1, 256);
+    let mut infos = vec![ProcessorPowerInformation::default(); n_cpus];
+    let byte_len = (infos.len() * std::mem::size_of::<ProcessorPowerInformation>()) as u32;
+    let status = unsafe {
+        CallNtPowerInformation(
+            11, // ProcessorInformation
+            std::ptr::null(),
+            0,
+            infos.as_mut_ptr() as *mut c_void,
+            byte_len,
+        )
+    };
+    if status == 0 && !infos.is_empty() && infos[0].max_mhz > 500 {
+        infos[0].max_mhz
+    } else {
+        0
+    }
+}
+
+fn sample_ram_usage() -> u32 {
+    let mut ms = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
+        ms.dw_memory_load.min(100)
+    } else {
+        0
+    }
 }
 
 impl TelemetryCollector {
     pub fn new() -> Self {
+        let mut pdh_query: *mut c_void = std::ptr::null_mut();
+        let mut pdh_perf_counter: *mut c_void = std::ptr::null_mut();
+        let counter_path: Vec<u16> =
+            "\\Processor Information(_Total)\\% Processor Performance\0"
+                .encode_utf16()
+                .collect();
+        unsafe {
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut pdh_query) == 0 && !pdh_query.is_null() {
+                if PdhAddEnglishCounterW(pdh_query, counter_path.as_ptr(), 0, &mut pdh_perf_counter) == 0 {
+                    let _ = PdhCollectQueryData(pdh_query);
+                } else {
+                    PdhCloseQuery(pdh_query);
+                    pdh_query = std::ptr::null_mut();
+                    pdh_perf_counter = std::ptr::null_mut();
+                }
+            }
+        }
+
         let mut c = Self {
             prev_idle: 0,
             prev_kernel: 0,
@@ -346,9 +489,41 @@ impl TelemetryCollector {
             has_prev: false,
             nvml: Nvml::init().ok(),
             pawnio: PawnIoAmdSensor::new(),
+            cpu_base_mhz: query_cpu_base_mhz(),
+            pdh_query,
+            pdh_perf_counter,
         };
         let _ = c.sample_cpu_usage();
+        let _ = c.pawnio.read_cpu_power_w();
         c
+    }
+
+    fn sample_cpu_freq_ghz(&self) -> Option<f32> {
+        if self.cpu_base_mhz == 0 {
+            return None;
+        }
+        if !self.pdh_query.is_null() && !self.pdh_perf_counter.is_null() {
+            const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+            let mut val = PdhFmtCounterValueDouble {
+                c_status: 0,
+                _pad: 0,
+                double_value: 0.0,
+            };
+            let ok = unsafe {
+                PdhCollectQueryData(self.pdh_query) == 0
+                    && PdhGetFormattedCounterValue(
+                        self.pdh_perf_counter,
+                        PDH_FMT_DOUBLE,
+                        std::ptr::null_mut(),
+                        &mut val,
+                    ) == 0
+            };
+            if ok && val.double_value > 10.0 && val.double_value < 300.0 {
+                let ghz = (self.cpu_base_mhz as f64 * (val.double_value / 100.0)) / 1000.0;
+                return Some(((ghz * 100.0).round() / 100.0) as f32);
+            }
+        }
+        Some(((self.cpu_base_mhz as f64 / 1000.0 * 100.0).round() / 100.0) as f32)
     }
 
     fn sample_cpu_usage(&mut self) -> u32 {
@@ -411,16 +586,25 @@ impl TelemetryCollector {
             }
         };
 
-        let (gpu_temp, gpu_usage) = if let Some(ref nvml) = self.nvml {
+        let cpu_power_w = self.pawnio.read_cpu_power_w();
+        let cpu_freq_ghz = self.sample_cpu_freq_ghz();
+        let ram_usage = sample_ram_usage();
+
+        let (gpu_temp, gpu_usage, gpu_power_w, gpu_freq_mhz) = if let Some(ref nvml) = self.nvml {
             if let Ok(dev) = nvml.device_by_index(0) {
                 let t = dev.temperature(TemperatureSensor::Gpu).ok();
                 let u = dev.utilization_rates().ok().map(|r| r.gpu);
-                (t, u)
+                let pw = dev
+                    .power_usage()
+                    .ok()
+                    .map(|mw| ((mw as f64) / 1000.0).round() as u32);
+                let clk = dev.clock_info(Clock::Graphics).ok();
+                (t, u, pw, clk)
             } else {
-                (None, None)
+                (None, None, None, None)
             }
         } else {
-            (None, None)
+            (None, None, None, None)
         };
 
         let now = Local::now();
@@ -430,10 +614,15 @@ impl TelemetryCollector {
         TelemetrySnapshot {
             cpu_usage,
             cpu_temp,
+            cpu_power_w,
+            cpu_freq_ghz,
             cpu_temp_note,
             cpu_temp_action,
             gpu_temp,
             gpu_usage,
+            gpu_power_w,
+            gpu_freq_mhz,
+            ram_usage,
             clock,
             date_str,
         }

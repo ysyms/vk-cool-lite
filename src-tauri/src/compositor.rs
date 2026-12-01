@@ -48,8 +48,13 @@ pub struct DisplayConfig {
     pub swap_rb: bool,
     pub show_cpu_temp: bool,
     pub show_cpu_usage: bool,
+    pub show_cpu_power: bool,
+    pub show_cpu_freq: bool,
     pub show_gpu_temp: bool,
     pub show_gpu_usage: bool,
+    pub show_gpu_power: bool,
+    pub show_gpu_freq: bool,
+    pub show_ram_usage: bool,
     pub show_clock: bool,
 }
 
@@ -65,8 +70,13 @@ impl Default for DisplayConfig {
             swap_rb: true,
             show_cpu_temp: true,
             show_cpu_usage: true,
+            show_cpu_power: false,
+            show_cpu_freq: false,
             show_gpu_temp: true,
             show_gpu_usage: false,
+            show_gpu_power: false,
+            show_gpu_freq: false,
+            show_ram_usage: false,
             show_clock: true,
         }
     }
@@ -214,64 +224,113 @@ impl FrameCompositor {
             return;
         };
 
-        let (pill_bg, cpu_col, gpu_col, clock_col, date_col) = if light_mode {
+        let (pill_bg, cpu_col, gpu_col, ram_col, sub_col, clock_col, date_col) = if light_mode {
             (
-                [255u8, 255, 255, 212],
+                [255u8, 255, 255, 218],
                 [2u8, 132, 199, 255],   // Sky 600
                 [5u8, 150, 105, 255],   // Emerald 600
+                [99u8, 102, 241, 255],  // Indigo 500
+                [51u8, 65, 85, 255],    // Slate 700
                 [15u8, 23, 42, 255],    // Slate 900
                 [71u8, 85, 105, 255],   // Slate 600
             )
         } else {
             (
-                [10u8, 15, 26, 182],
+                [10u8, 15, 26, 194],
                 [56u8, 189, 248, 255],  // Sky 400
                 [52u8, 211, 153, 255],  // Emerald 400
+                [167u8, 139, 250, 255], // Violet 400
+                [203u8, 213, 225, 255], // Slate 300
                 [248u8, 250, 252, 255], // Slate 50
                 [148u8, 163, 184, 255], // Slate 400
             )
         };
 
-        // Top-left: adaptive width CPU pill
-        let mut cpu_parts = Vec::new();
+        // Top-left: adaptive CPU pill (1-line or compact 2-line when power/freq enabled)
+        let mut cpu_l1 = Vec::new();
         if cfg.show_cpu_temp {
-            cpu_parts.push(t.cpu_temp.map(|v| format!("{v}°C")).unwrap_or_else(|| "--°C".to_string()));
+            cpu_l1.push(t.cpu_temp.map(|v| format!("{v}°C")).unwrap_or_else(|| "--°C".to_string()));
         }
         if cfg.show_cpu_usage {
-            cpu_parts.push(format!("{}%", t.cpu_usage));
+            cpu_l1.push(format!("{}%", t.cpu_usage));
         }
-        if !cpu_parts.is_empty() {
-            let label = format!("CPU {}", cpu_parts.join(" · "));
-            let scale = PxScale::from(23.0);
-            let tw = measure_text_width(&font, scale, &label);
-            let pw = (tw.ceil() as u32 + 28).clamp(112, 224);
-            blend_rounded_rect_565(&mut self.work_pixels, 20, 22, pw, 44, 14, pill_bg);
-            let tx = 20.0 + (pw as f32 - tw) * 0.5;
-            draw_text_565(&mut self.work_pixels, &font, scale, &label, tx, 32.0, cpu_col);
+        let mut cpu_l2 = Vec::new();
+        if cfg.show_cpu_power {
+            cpu_l2.push(t.cpu_power_w.map(|v| format!("{v}W")).unwrap_or_else(|| "--W".to_string()));
+        }
+        if cfg.show_cpu_freq {
+            cpu_l2.push(t.cpu_freq_ghz.map(|v| format!("{v:.2}G")).unwrap_or_else(|| "--G".to_string()));
+        }
+        if !cpu_l1.is_empty() || !cpu_l2.is_empty() {
+            let main_scale = PxScale::from(22.0);
+            let sub_scale = PxScale::from(19.0);
+            if !cpu_l1.is_empty() && !cpu_l2.is_empty() {
+                let s1 = format!("CPU {}", cpu_l1.join(" · "));
+                let s2 = cpu_l2.join(" · ");
+                let w1 = measure_text_width(&font, main_scale, &s1);
+                let w2 = measure_text_width(&font, sub_scale, &s2);
+                let pw = (w1.max(w2).ceil() as u32 + 26).clamp(118, 216);
+                blend_rounded_rect_565(&mut self.work_pixels, 20, 20, pw, 72, 14, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, main_scale, &s1, 20.0 + (pw as f32 - w1) * 0.5, 29.0, cpu_col);
+                draw_text_565(&mut self.work_pixels, &font, sub_scale, &s2, 20.0 + (pw as f32 - w2) * 0.5, 59.0, sub_col);
+            } else {
+                let s1 = if !cpu_l1.is_empty() {
+                    format!("CPU {}", cpu_l1.join(" · "))
+                } else {
+                    format!("CPU {}", cpu_l2.join(" · "))
+                };
+                let w1 = measure_text_width(&font, main_scale, &s1);
+                let pw = (w1.ceil() as u32 + 26).clamp(112, 216);
+                blend_rounded_rect_565(&mut self.work_pixels, 20, 22, pw, 44, 14, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, main_scale, &s1, 20.0 + (pw as f32 - w1) * 0.5, 32.0, cpu_col);
+            }
         }
 
-        // Top-right: adaptive width GPU pill
-        let mut gpu_parts = Vec::new();
+        // Top-right: adaptive GPU pill (1-line or compact 2-line when power/freq enabled)
+        let mut gpu_l1 = Vec::new();
         if cfg.show_gpu_temp {
-            gpu_parts.push(t.gpu_temp.map(|v| format!("{v}°C")).unwrap_or_else(|| "--°C".to_string()));
+            gpu_l1.push(t.gpu_temp.map(|v| format!("{v}°C")).unwrap_or_else(|| "--°C".to_string()));
         }
         if cfg.show_gpu_usage {
-            gpu_parts.push(t.gpu_usage.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".to_string()));
+            gpu_l1.push(t.gpu_usage.map(|v| format!("{v}%")).unwrap_or_else(|| "--%".to_string()));
         }
-        if !gpu_parts.is_empty() {
-            let label = format!("GPU {}", gpu_parts.join(" · "));
-            let scale = PxScale::from(23.0);
-            let tw = measure_text_width(&font, scale, &label);
-            let pw = (tw.ceil() as u32 + 28).clamp(112, 224);
-            let x0 = FRAME_WIDTH - 20 - pw;
-            blend_rounded_rect_565(&mut self.work_pixels, x0, 22, pw, 44, 14, pill_bg);
-            let tx = x0 as f32 + (pw as f32 - tw) * 0.5;
-            draw_text_565(&mut self.work_pixels, &font, scale, &label, tx, 32.0, gpu_col);
+        let mut gpu_l2 = Vec::new();
+        if cfg.show_gpu_power {
+            gpu_l2.push(t.gpu_power_w.map(|v| format!("{v}W")).unwrap_or_else(|| "--W".to_string()));
+        }
+        if cfg.show_gpu_freq {
+            gpu_l2.push(t.gpu_freq_mhz.map(|v| format!("{v}M")).unwrap_or_else(|| "--M".to_string()));
+        }
+        if !gpu_l1.is_empty() || !gpu_l2.is_empty() {
+            let main_scale = PxScale::from(22.0);
+            let sub_scale = PxScale::from(19.0);
+            if !gpu_l1.is_empty() && !gpu_l2.is_empty() {
+                let s1 = format!("GPU {}", gpu_l1.join(" · "));
+                let s2 = gpu_l2.join(" · ");
+                let w1 = measure_text_width(&font, main_scale, &s1);
+                let w2 = measure_text_width(&font, sub_scale, &s2);
+                let pw = (w1.max(w2).ceil() as u32 + 26).clamp(118, 216);
+                let x0 = FRAME_WIDTH - 20 - pw;
+                blend_rounded_rect_565(&mut self.work_pixels, x0, 20, pw, 72, 14, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, main_scale, &s1, x0 as f32 + (pw as f32 - w1) * 0.5, 29.0, gpu_col);
+                draw_text_565(&mut self.work_pixels, &font, sub_scale, &s2, x0 as f32 + (pw as f32 - w2) * 0.5, 59.0, sub_col);
+            } else {
+                let s1 = if !gpu_l1.is_empty() {
+                    format!("GPU {}", gpu_l1.join(" · "))
+                } else {
+                    format!("GPU {}", gpu_l2.join(" · "))
+                };
+                let w1 = measure_text_width(&font, main_scale, &s1);
+                let pw = (w1.ceil() as u32 + 26).clamp(112, 216);
+                let x0 = FRAME_WIDTH - 20 - pw;
+                blend_rounded_rect_565(&mut self.work_pixels, x0, 22, pw, 44, 14, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, main_scale, &s1, x0 as f32 + (pw as f32 - w1) * 0.5, 32.0, gpu_col);
+            }
         }
 
-        // Center-stage clock for Builtin themes, bottom pill for custom Video/GIF/Image
-        if cfg.show_clock {
-            if cfg.media_kind == MediaKind::Builtin {
+        // Center-stage clock for Builtin themes + optional bottom RAM pill
+        if cfg.media_kind == MediaKind::Builtin {
+            if cfg.show_clock {
                 let clock_scale = PxScale::from(92.0);
                 let cw = measure_text_width(&font, clock_scale, &t.clock);
                 let cx = (FRAME_WIDTH as f32 - cw) * 0.5;
@@ -281,14 +340,62 @@ impl FrameCompositor {
                 let dw = measure_text_width(&font, date_scale, &t.date_str);
                 let dx = (FRAME_WIDTH as f32 - dw) * 0.5;
                 draw_text_565(&mut self.work_pixels, &font, date_scale, &t.date_str, dx, 286.0, date_col);
-            } else {
-                let clock_scale = PxScale::from(42.0);
-                let cw = measure_text_width(&font, clock_scale, &t.clock);
-                let pw = (cw.ceil() as u32 + 44).clamp(152, 240);
+            }
+            if cfg.show_ram_usage {
+                let label = format!("RAM {}%", t.ram_usage);
+                let scale = PxScale::from(22.0);
+                let rw = measure_text_width(&font, scale, &label);
+                let pw = (rw.ceil() as u32 + 30).clamp(118, 200);
                 let x0 = (FRAME_WIDTH - pw) / 2;
-                blend_rounded_rect_565(&mut self.work_pixels, x0, FRAME_HEIGHT - 84, pw, 60, 18, pill_bg);
-                let cx = (FRAME_WIDTH as f32 - cw) * 0.5;
-                draw_text_565(&mut self.work_pixels, &font, clock_scale, &t.clock, cx, (FRAME_HEIGHT - 75) as f32, clock_col);
+                let y0 = FRAME_HEIGHT - 66;
+                blend_rounded_rect_565(&mut self.work_pixels, x0, y0, pw, 42, 14, pill_bg);
+                draw_text_565(&mut self.work_pixels, &font, scale, &label, x0 as f32 + (pw as f32 - rw) * 0.5, (y0 + 10) as f32, ram_col);
+            }
+        } else {
+            // Custom Video/GIF/Image: bottom pill(s) — clock & optional RAM side-by-side
+            match (cfg.show_clock, cfg.show_ram_usage) {
+                (true, true) => {
+                    let clock_scale = PxScale::from(38.0);
+                    let cw = measure_text_width(&font, clock_scale, &t.clock);
+                    let c_pw = (cw.ceil() as u32 + 36).clamp(138, 196);
+
+                    let ram_label = format!("RAM {}%", t.ram_usage);
+                    let ram_scale = PxScale::from(24.0);
+                    let rw = measure_text_width(&font, ram_scale, &ram_label);
+                    let r_pw = (rw.ceil() as u32 + 28).clamp(118, 176);
+
+                    let gap = 12u32;
+                    let total_w = c_pw + gap + r_pw;
+                    let start_x = (FRAME_WIDTH.saturating_sub(total_w)) / 2;
+                    let y0 = FRAME_HEIGHT - 78;
+
+                    blend_rounded_rect_565(&mut self.work_pixels, start_x, y0, c_pw, 54, 16, pill_bg);
+                    draw_text_565(&mut self.work_pixels, &font, clock_scale, &t.clock, start_x as f32 + (c_pw as f32 - cw) * 0.5, (y0 + 8) as f32, clock_col);
+
+                    let rx0 = start_x + c_pw + gap;
+                    blend_rounded_rect_565(&mut self.work_pixels, rx0, y0, r_pw, 54, 16, pill_bg);
+                    draw_text_565(&mut self.work_pixels, &font, ram_scale, &ram_label, rx0 as f32 + (r_pw as f32 - rw) * 0.5, (y0 + 15) as f32, ram_col);
+                }
+                (true, false) => {
+                    let clock_scale = PxScale::from(42.0);
+                    let cw = measure_text_width(&font, clock_scale, &t.clock);
+                    let pw = (cw.ceil() as u32 + 44).clamp(152, 240);
+                    let x0 = (FRAME_WIDTH - pw) / 2;
+                    blend_rounded_rect_565(&mut self.work_pixels, x0, FRAME_HEIGHT - 84, pw, 60, 18, pill_bg);
+                    let cx = (FRAME_WIDTH as f32 - cw) * 0.5;
+                    draw_text_565(&mut self.work_pixels, &font, clock_scale, &t.clock, cx, (FRAME_HEIGHT - 75) as f32, clock_col);
+                }
+                (false, true) => {
+                    let ram_label = format!("RAM {}%", t.ram_usage);
+                    let ram_scale = PxScale::from(24.0);
+                    let rw = measure_text_width(&font, ram_scale, &ram_label);
+                    let pw = (rw.ceil() as u32 + 34).clamp(128, 200);
+                    let x0 = (FRAME_WIDTH - pw) / 2;
+                    let y0 = FRAME_HEIGHT - 70;
+                    blend_rounded_rect_565(&mut self.work_pixels, x0, y0, pw, 46, 15, pill_bg);
+                    draw_text_565(&mut self.work_pixels, &font, ram_scale, &ram_label, x0 as f32 + (pw as f32 - rw) * 0.5, (y0 + 11) as f32, ram_col);
+                }
+                (false, false) => {}
             }
         }
     }
